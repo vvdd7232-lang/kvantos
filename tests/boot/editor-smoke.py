@@ -81,7 +81,7 @@ with smoke.Guest() as q:
     assert q.num('win_count')==initial and q.num('running')==1,'letter launch/quit shortcut survived'
     icons=list(struct.iter_unpack('<3i',q.mem('icons',120)))
     ix,iy,_=next(t for t in icons if t[2]==7)
-    q.click(ix+36,iy+20) # single-click desktop launch
+    q.double_click(ix+36,iy+20) # double-click desktop launch (3.5.2)
     q.window(7)
     q.text(alpha.decode())
     x,y=area(q);q.click(x+6*8,y+7);q.text('X')

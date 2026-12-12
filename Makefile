@@ -308,7 +308,7 @@ debug: $(ISO)
 # The full distribution set: GRUB and direct BIOS/UEFI ISOs, floppy,
 # kernels, applications and an empty disk image. This target only builds
 # files locally; publishing is
-# handled separately by .github/workflows/release.yml on the v3.3.0 tag.
+# handled separately by .github/workflows/release.yml for the v3.4.0 tag (explicit workflow dispatch).
 release:
 	@test "$(STORAGE_LAB)" = 0 || { echo 'Refusing release artifacts from STORAGE_LAB build'; exit 1; }
 	@mkdir -p build
@@ -321,6 +321,7 @@ release:
 	fi
 
 release-inner: iso
+	@$(MAKE) --no-print-directory -C sdk/isolated all
 	@test "$(STORAGE_LAB)" = 0 || { echo 'Refusing release artifacts from STORAGE_LAB build'; exit 1; }
 	@$(MAKE) --no-print-directory floppy
 	@# Run the direct builder after the GRUB ISO: both currently create build/esp.img.
@@ -329,13 +330,22 @@ release-inner: iso
 	@test -f release/kvantos-disk.img || python3 sdk/mkdisk.py release/kvantos-disk.img 16 >/dev/null
 	@rm -f kvantos-$(VERSION).tar.gz
 	@cp LICENSE CHANGELOG.md README.md README.ru.md INSTALL.md INSTALL.ru.md RELEASE.md RELEASE.ru.md USB-IMPORT.md USB-IMPORT.ru.md release/
+	@mkdir -p release/docs release/screenshots release/tests/gui release/tests/boot
+	@cp docs/BREEZE.ru.md docs/PROCFS-SHM-MODULES.ru.md docs/M4-ISOLATED-ABI.ru.md release/docs/
+	@cp screenshots/breeze-appearance-ru.png release/screenshots/
+	@cp tests/gui/README.md release/tests/gui/
+	@cp tests/boot/README.md release/tests/boot/
 	@mkdir -p release/sdk
 	@cp sdk/WORKSHOP.md sdk/WORKSHOP.ru.md release/sdk/
-	@cd release && sha256sum *.iso *.img *.bin *.efi apps/*.kapp apps64/*.kapp > SHA256SUMS
+	@mkdir -p release/sdk/isolated/build release/include
+	@cp sdk/isolated/*.c sdk/isolated/*.h sdk/isolated/*.py sdk/isolated/*.lds sdk/isolated/Makefile release/sdk/isolated/
+	@cp sdk/isolated/build/boxes32.kapp sdk/isolated/build/boxes64.kapp sdk/isolated/build/pixels32.kapp sdk/isolated/build/pixels64.kapp release/sdk/isolated/build/
+	@cp include/kvapp.h release/include/
+	@cd release && sha256sum *.iso *.img *.bin *.efi apps/*.kapp apps64/*.kapp sdk/isolated/build/*.kapp > SHA256SUMS
 	@tar czf kvantos-$(VERSION).tar.gz -C release \
 	    kvantos.iso kvantos-direct.iso kvantos-floppy.img \
 	    kvant.bin kvant64.bin kvantefi.efi esp.img kvantos-disk.img apps apps64 \
-	    SHA256SUMS LICENSE CHANGELOG.md README.md README.ru.md INSTALL.md INSTALL.ru.md RELEASE.md RELEASE.ru.md USB-IMPORT.md USB-IMPORT.ru.md sdk
+	    SHA256SUMS LICENSE CHANGELOG.md README.md README.ru.md INSTALL.md INSTALL.ru.md RELEASE.md RELEASE.ru.md USB-IMPORT.md USB-IMPORT.ru.md sdk include docs screenshots tests
 	@echo "  DONE: kvantos-$(VERSION).tar.gz ($$(du -h kvantos-$(VERSION).tar.gz | cut -f1))"
 
 font:
@@ -355,10 +365,20 @@ build/obj/mcc.o build/obj64/mcc.o: kernel/mcc_pp.h kernel/mcc_types.h kernel/mcc
 # Bounded native rename names; no filesystem path interpretation in flat drivers.
 build/obj/ramfs.o build/obj64/ramfs.o build/obj/kvfs.o build/obj64/kvfs.o: include/native_name.h
 
-VFS_OBJECTS := fat fat_lab filemgr gui kvfs main ntfs partition shell utilcmds vfs vfs_native
+VFS_OBJECTS := fat fat_lab filemgr gui kvfs main ntfs partition procfs shell utilcmds vfs vfs_native
 $(addprefix build/obj/,$(addsuffix .o,$(VFS_OBJECTS))) $(addprefix build/obj64/,$(addsuffix .o,$(VFS_OBJECTS))): include/vfs.h
 
 build/obj/filemgr.o build/obj64/filemgr.o: include/native_name.h include/filemgr.h
 build/obj/gui.o build/obj64/gui.o: include/filemgr.h
 
 build/obj/gui.o build/obj64/gui.o: kernel/gui_store_policy.h
+
+# Read-only system mount contract.
+build/obj/procfs.o build/obj64/procfs.o build/obj/main.o build/obj64/main.o: include/procfs.h
+
+# Shared mappings / protocol2 surfaces (both architectures).
+USER_MEMORY_OBJECTS := user_space user_surface user_service user_image user_mode kapp
+$(addprefix build/obj/,$(addsuffix .o,$(USER_MEMORY_OBJECTS))) $(addprefix build/obj64/,$(addsuffix .o,$(USER_MEMORY_OBJECTS))): include/user_space.h include/user_surface.h include/user_service.h include/user_image.h include/user_app.h
+
+# Direct loader memory-layout helper is shared with instruction-level tests.
+build/kvantos-direct.iso: boot/direct_mmap.inc tools/direct_layout.py

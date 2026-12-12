@@ -28,17 +28,25 @@ jobs:
       - name: release (iso + floppy)
         run: make CC=gcc-12 release
       - name: editor model and atomic RAM saves
-        run: make -C tests/mcc CC=gcc-12 editors ramfs input storage vfs filemgr ahci ohci ehci uhci hub fat-meta
+        run: make -C tests/mcc CC=gcc-12 editors ramfs input storage vfs procfs filemgr ahci ohci ehci uhci hub fat-meta
       - name: GUI palette, layout and native raster snapshots (ASan/UBSan)
         run: make -C tests/gui CC=gcc-12 check
       - uses: actions/upload-artifact@v4
         with:
           name: gui-host-visuals
           path: build/gui-visual/*.png
+      - name: Full regression GUI helpers
+        run: python3 -m pip install --user --break-system-packages pillow
+      - name: Full mouse-first editor regression (not repeated in release)
+        run: python3 tests/boot/editor-smoke.py
+      - name: Legacy C Workshop guest regression (not repeated in release)
+        run: python3 tests/mcc/smoke.py
       - name: validate boot images
         run: python3 tests/boot/check-images.py
       - name: BIOS and UEFI boot smoke
         run: bash tests/boot/qemu-smoke.sh release/kvantos.iso
+      - name: Procfs read-only telemetry and rescan (BIOS + UEFI)
+        run: python3 tests/boot/procfs-smoke.py
       - name: EHCI independent controllers and timed detach (BIOS + UEFI)
         run: python3 tests/boot/ehci-isolation-smoke.py
       - name: editor RU input, find/replace and storage (BIOS + UEFI)
@@ -418,7 +426,7 @@ jobs:
       - name: compiler, guards, budgets, services and image validation
         run: |
           set -euo pipefail
-          make -C tests/mcc CC=gcc-12 check includes budgets rtc-cache isolated sanitize sanitize-isolated user-space user-service user-image 2>&1 | tee build/isolated-ci/host.log
+          make -C tests/mcc CC=gcc-12 check includes budgets rtc-cache isolated sanitize sanitize-isolated user-space user-service user-image user-surface 2>&1 | tee build/isolated-ci/host.log
       - name: real CPL3 CPU faults and denied xstate access, BIOS32 and UEFI64
         run: |
           set -euo pipefail
@@ -427,6 +435,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/boot/isolated-workshop-smoke.py 2>&1 | tee build/isolated-ci/workshop-native.log
+      - name: Shared CPL3 surfaces, front-write fault and frame teardown
+        run: |
+          set -euo pipefail
+          python3 tests/boot/user-surface-smoke.py 2>&1 | tee build/isolated-ci/surface-native.log
       - name: SDK GUI replay, unload and immutable source disk
         run: |
           set -euo pipefail
@@ -443,6 +455,8 @@ jobs:
             build/isolated-workshop/**/result.json
             build/isolated-app/**/*.log
             build/isolated-app/**/result.json
+            build/user-surface/**/*.log
+            build/user-surface/**/*.png
       - name: guest log tails on failure (step summary)
         if: failure()
         run: |
@@ -456,3 +470,63 @@ jobs:
               echo '```'
             done
           } | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+  direct-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Boot toolchain and firmware
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-12 gcc-multilib nasm binutils xorriso mtools grub-pc-bin grub-common qemu-system-x86 ovmf python3 python3-pip
+          python3 -m pip install --user --break-system-packages unicorn==2.1.0 'setuptools<81' pillow
+      - name: Direct loader layout and E820 instruction regression
+        run: python3 tests/boot/test-direct-layout.py
+      - name: Build unchanged acceptance images
+        run: make -j2 CC=gcc-12 release
+      - name: GRUB, floppy and direct BIOS/UEFI boot with correct RAM
+        env:
+          BOOT_LOG_DIR: build/direct-boot
+          BIOS_MIN_RAM_MB: 64
+        run: |
+          set -euo pipefail
+          bash tests/boot/qemu-smoke.sh release/kvantos.iso 2>&1 | tee build/direct-grub.log
+          bash tests/boot/qemu-smoke.sh release/kvantos-direct.iso 2>&1 | tee build/direct-free.log
+      - name: Embedded apps survive direct-boot memory setup
+        env:
+          BOOT_ISO: release/kvantos-direct.iso
+        run: python3 tests/boot/gui-smoke.py
+      - name: API-readable boot diagnostics on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          paths=[Path('build/release.log'),*Path('build').glob('direct-*.log'),*Path('build/direct-boot').glob('*/*'),*Path('build/gui-smoke').glob('*/serial.log')]
+          chunks=[]
+          for p in paths:
+              if p.is_file(): chunks.append(str(p)+'\n'+p.read_text(errors='replace')[-6000:])
+          text='\n'.join(chunks)[-45000:]
+          payload={'name':'Direct boot failure details','head_sha':os.environ['HEAD_SHA'],'status':'completed','conclusion':'neutral','output':{'title':'Direct boot preflight diagnostics','summary':'Diagnostic log, not a boot-test waiver.','text':'```text\n'+text+'\n```'}}
+          Path('build/direct-diagnostic.json').write_text(json.dumps(payload))
+          PY
+          gh api --method POST "repos/$GH_REPO/check-runs" --input build/direct-diagnostic.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-boot-preflight
+          path: |
+            build/direct-boot/
+            build/direct-*.log
+            build/gui-smoke/**/*.log
+            build/gui-smoke/**/*.png

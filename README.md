@@ -1,10 +1,18 @@
-# KvantOS 3.3.0
+# KvantOS 3.5.2
 
-**Working tree:** the Windows 7-inspired light Breeze desktop is described in
+**New in 3.5.2:** resizable and maximizable windows on the Breeze desktop —
+all 8 edges/corners drag to resize, a third caption button (maximize/restore)
+next to min/close, double-click the caption to toggle maximize, Alt+Enter
+does too, and desktop icons open only on a double click. Window chrome only:
+the shared ARGB8888 surfaces from 3.5.1 are still fixed at 420×300 and clipped.
+See [release notes](RELEASE.md).
+
+
+**Breeze desktop:** the Windows 7-inspired light interface is described in
 [the UI notes](docs/BREEZE.ru.md) and [host visual tests](tests/gui/README.md).
-Published 3.3.0 images still contain the original Matrix theme.
+Existing 3.3.0 downloads keep the original Matrix theme; use the 3.4.0 images for Breeze.
 
-Source and usage notes for the 3.3.0 release; see [release notes](RELEASE.md), [changelog](CHANGELOG.md) and [roadmap](ROADMAP.md).
+Source and usage notes for the 3.5.2 release; see [release notes](RELEASE.md), [changelog](CHANGELOG.md) and [roadmap](ROADMAP.md).
 
 > **New in 3.0** — the move to **64-bit**: alongside the classic 32-bit
 > kernel there is now a second build, `kvant64.bin`, compiled for
@@ -43,9 +51,9 @@ the guest. This is a limited C subset, not full GCC. **Save** writes source;
 **Open** shows a RAM/disk file picker. KvFS persists files; RAM-only files disappear on reboot.
 The Workshop and Notepad have independent documents.
 
-[Workshop guide](sdk/WORKSHOP.md) · [Release 3.3.0](RELEASE.md)
+[Workshop guide](sdk/WORKSHOP.md) · [Release 3.5.2](RELEASE.md)
 
-## FAT32 / USB import and write policy (unchanged in 3.3.0)
+## FAT32 / USB import and write policy (unchanged in 3.5.2)
 
 Version 3.1.3 adds **Import** to Notepad and C Workshop: mouse selection
 of a FAT volume/folder/file, separate local name, a safe RAM copy and later
@@ -181,7 +189,10 @@ requested from GRUB through the video fields of the Multiboot header (1024×768�
 
 * **Desktop** — a gradient background and 9 icons with hand-drawn pixel art
 * **Windows** — a gradient title bar, a shadow, a close button, dragging with the
-  mouse, z-order (a click raises the window)
+  mouse, z-order (a click raises the window). Windows resize from all 8 edges and
+  corners (240×160 minimum, clamped to the desktop), the third caption button
+  maximizes/restores, the caption double-click and Alt+Enter toggle maximize,
+  and dragging a maximized window restores it before resizing or moving
 * **Taskbar** — buttons for open windows, an RTC clock, a memory gauge
 * **PS/2 mouse** — an IRQ12 driver, the cursor drawn in software, support for
   clicks, dragging and double clicks
@@ -219,8 +230,9 @@ A graphical counterpart of the `vidmode`/`refresh` commands, with three tabs:
 Internally there is a system of *hit areas*: widgets register their rectangles
 when the scene is redrawn, and a mouse click looks for a hit in reverse drawing order.
 
-Mouse navigation: single-click a desktop icon or use **KVANT → application**;
-the taskbar switches windows, title bars drag them, and the cross closes them.
+Mouse navigation: double-click a desktop icon (single click selects) or use
+**KVANT → application**; the taskbar switches windows, title bars drag them,
+and the cross closes them.
 Use **KVANT → Exit to console** to leave. Single-letter G/B/E/T/Q/W and other
 desktop launch/close shortcuts are gone. In-game keyboard controls are unchanged.
 

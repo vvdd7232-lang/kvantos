@@ -1,6 +1,53 @@
 # Changelog
 
-## Unreleased — Breeze desktop
+## 3.5.2 — resizable/maximizable windows (2026-12-12)
+
+* Windows are Windows-like resizable and maximizable: all 8 edges/corners
+  drag to resize (min 240x160, clamped to the desktop), a third caption button
+  (maximize/restore) appears next to min/close, double-click on the caption
+  toggles maximize, Alt+Enter does too, and dragging a maximized window by its
+  caption or border restores it before resizing/moving. Desktop icons now open
+  their application only on a double click (single click selects). Note: this
+  is chrome only - the shared ARGB8888 surface in ABI4 protocol2 is still
+  fixed at 420x300 and clipped, not stretched.
+* Text clipping fixes from a display audit: term/sysmon/settings/widget_check/
+  files status/store/app_user/panel banners no longer paint past window edges
+  in EN and RU.
+
+
+## 3.5.1 — direct BIOS loader memory fix (2026-10-26)
+
+- Fix kernel/app bounce reads overwriting E820/VBE firmware buffers and the
+  protected-mode copy stack. Keep the full permitted bounce area disjoint.
+- Reload the E820 base, not the entry type, when calculating mem_upper.
+- Reserve boot modules before allocating framebuffer page tables; verify their
+  exact bytes in RAMFS on both firmware paths.
+- Add build-time layout guards, instruction-level E820 regression tests and
+  direct ISO boot/GUI preflight. Preserve boot logs and distinguish early QEMU
+  exit from timeout. Boot acceptance remains mandatory.
+- 3.5.0 failed release acceptance and was never published; its tag is unchanged.
+
+
+## 3.5.0 — procfs and shared GUI surfaces (unpublished, 2026-10-26)
+
+- Add a read-only `/proc` system volume (CPU, PMM memory, uptime/ticks, kernel
+  task status), independent of the eight storage slots and surviving rescans.
+- Copy scheduler metadata under IRQ exclusion with a bounded traversal; fix
+  task_count nontermination on rings containing only dead tasks.
+- Route absolute-path `cat` through VFS, preserving bare RAMFS filenames.
+- Add sanitizer host coverage and a BIOS32/UEFI64 procfs boot test in build CI.
+- Add opt-in ABI4 protocol2 shared ARGB surfaces: refcounted physical frames,
+  per-space alias protection, immutable front/back publication at COMPLETE,
+  CPU alpha compositing, and zero-on-final-release teardown.
+- Add pixels32/pixels64 CPL3 demos plus sanitizer and QEMU surface tests;
+  protocol1 and trusted legacy app ABIs remain supported. Initial geometry is
+  fixed 420x300; resize/dirty regions and measured FPS gains are not implemented.
+- Document ToaruOS design provenance and **not-yet-implemented** dynamic-driver
+  prerequisites: [Russian design/status](docs/PROCFS-SHM-MODULES.ru.md).
+  Existing ps/mem/Monitor and ring3 file services are not migrated yet.
+
+
+## 3.4.0 — Breeze desktop (2026-10-26)
 
 * Windows 7-inspired light chrome: tinted title gradients, subtle borders,
   white fields, blue selection, legible menus and editor/workshop dialogs.
@@ -16,8 +63,7 @@
   under colour swatches; architecture/bootloader labels follow the build target.
 * Native host raster tests under ASan/UBSan, PNG snapshots and caption/taskbar
   hit-region checks. No application ABI, storage policy or file-format changes.
-* This is working-tree UI work, not a published release; 3.3.0 release notes
-  and downloadable images still describe the original Matrix theme.
+* Existing 3.3.0 tags and downloadable images remain unchanged.
 
 ## 3.3.0 — dark hacker theme and Matrix
 
