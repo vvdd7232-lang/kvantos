@@ -47,10 +47,14 @@ class MouseGUI:
 
     def windows(self):
         out = []
-        for i, fields in enumerate(struct.iter_unpack('<4i32s6i', self.mem('wins', 8*72))):
-            x,y,w,h,title,used,visible,minimized,app,accent,scroll = fields
+        # window_t: x,y,w,h (16) + title[32] (48) + used,visible,minimized (60)
+        # + app,accent,scroll (72) + maximized,saved_x,saved_y,saved_w,saved_h
+        # (92). The old 72-byte record stopped at accent/scroll.
+        for i, fields in enumerate(struct.iter_unpack('<4i32s6i5i', self.mem('wins', 8*92))):
+            x,y,w,h,title,used,visible,minimized,app,accent,scroll,maximized,sx,sy,sw,sh = fields
             if used:
-                out.append(dict(id=i,x=x,y=y,w=w,h=h,app=app,visible=visible,minimized=minimized))
+                out.append(dict(id=i,x=x,y=y,w=w,h=h,app=app,visible=visible,minimized=minimized,
+                                maximized=maximized))
         return out
 
     def window(self, app):
