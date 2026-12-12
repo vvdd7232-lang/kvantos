@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.5.3 — ghost-restore fix (2026-12-12)
+
+- Dragging or resizing a maximized window, or the caption/border while it is
+  maximized, no longer leaves ghost artifacts on the desktop. The maximized
+  restore was previously committed before the damage snapshot was
+  taken, so the pre-restore geometry (the largest working area) was never
+  repainted: stale title bars, duplicated stacked windows and a staircase of
+  ghost strips lingered on the desktop. The snapshot is now taken before the
+  pending grab commit, so both geometries are repainted and the affected
+  region is restored from the desktop cache.
+- Editor boot harness: use a real double click for the 3.5.2 double-click
+  desktop-icon launch, instead of a single click.
+- Boot harness reads 92-byte window records (added maximized/saved geometry
+  in 3.5.2); all windows are read at the correct offsets.
+
 ## 3.5.2 — resizable/maximizable windows (2026-12-12)
 
 * Windows are Windows-like resizable and maximizable: all 8 edges/corners

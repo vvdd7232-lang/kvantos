@@ -11,7 +11,7 @@
 #include "i18n.h"
 
 #define KV_NAME     "KvantOS"
-#define KV_VERSION  "3.5.2"
+#define KV_VERSION  "3.5.3"
 #ifdef __x86_64__
 #define KV_ARCH     "x86-64 (64-bit long mode)"
 #else

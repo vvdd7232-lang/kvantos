@@ -1,18 +1,20 @@
-# KvantOS 3.5.2
+# KvantOS 3.5.3
 
-**New in 3.5.2:** resizable and maximizable windows on the Breeze desktop —
-all 8 edges/corners drag to resize, a third caption button (maximize/restore)
-next to min/close, double-click the caption to toggle maximize, Alt+Enter
-does too, and desktop icons open only on a double click. Window chrome only:
-the shared ARGB8888 surfaces from 3.5.1 are still fixed at 420×300 and clipped.
-See [release notes](RELEASE.md).
+**New in 3.5.3:** ghost-restore fix for maximized windows. The damage
+snapshot is now taken *before* the pending grab is committed, so the full
+geometry of a maximized window is repainted when it is dragged/resized —
+no more staircase of stale title bars, stacked/duplicated windows or
+diagonal ghost strips on the desktop. Everything from 3.5.2 carries over:
+resizable/maximizable windows on the Breeze desktop, desktop icons opening
+on double click, and window chrome only (the shared ARGB8888 surfaces from
+3.5.1 remain fixed at 420×300 and clipped). See [release notes](RELEASE.md).
 
 
 **Breeze desktop:** the Windows 7-inspired light interface is described in
 [the UI notes](docs/BREEZE.ru.md) and [host visual tests](tests/gui/README.md).
 Existing 3.3.0 downloads keep the original Matrix theme; use the 3.4.0 images for Breeze.
 
-Source and usage notes for the 3.5.2 release; see [release notes](RELEASE.md), [changelog](CHANGELOG.md) and [roadmap](ROADMAP.md).
+Source and usage notes for the 3.5.3 release; see [release notes](RELEASE.md), [changelog](CHANGELOG.md) and [roadmap](ROADMAP.md).
 
 > **New in 3.0** — the move to **64-bit**: alongside the classic 32-bit
 > kernel there is now a second build, `kvant64.bin`, compiled for
@@ -51,9 +53,9 @@ the guest. This is a limited C subset, not full GCC. **Save** writes source;
 **Open** shows a RAM/disk file picker. KvFS persists files; RAM-only files disappear on reboot.
 The Workshop and Notepad have independent documents.
 
-[Workshop guide](sdk/WORKSHOP.md) · [Release 3.5.2](RELEASE.md)
+[Workshop guide](sdk/WORKSHOP.md) · [Release 3.5.3](RELEASE.md)
 
-## FAT32 / USB import and write policy (unchanged in 3.5.2)
+## FAT32 / USB import and write policy (unchanged in 3.5.3)
 
 Version 3.1.3 adds **Import** to Notepad and C Workshop: mouse selection
 of a FAT volume/folder/file, separate local name, a safe RAM copy and later
