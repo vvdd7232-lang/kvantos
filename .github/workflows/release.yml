@@ -1,4 +1,4 @@
-name: Release 3.5.1
+name: Release 3.5.2
 
 # Release uses frozen tagged sources. Heavy regression matrices remain in
 # build.yml; this workflow gates publication on bounded release acceptance.
@@ -8,14 +8,14 @@ on:
       tag:
         description: Existing release tag
         required: true
-        default: v3.5.1
+        default: v3.5.2
 
 permissions:
   contents: write
   checks: write
 
 concurrency:
-  group: kvantos-release-3.5.1
+  group: kvantos-release-3.5.2
   cancel-in-progress: false
 
 jobs:
@@ -25,13 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || 'v3.5.1' }}
+          ref: ${{ inputs.tag || 'v3.5.2' }}
           fetch-depth: 0
       - name: Verify release tag
         run: |
-          test "${{ inputs.tag || 'v3.5.1' }}" = v3.5.1
-          test "$(git describe --exact-match --tags HEAD)" = v3.5.1
-          test "$(awk '$2 == "KV_VERSION" {gsub(/"/, "", $3); print $3}' include/kernel.h)" = 3.5.1
+          test "${{ inputs.tag || 'v3.5.2' }}" = v3.5.2
+          test "$(git describe --exact-match --tags HEAD)" = v3.5.2
+          test "$(awk '$2 == "KV_VERSION" {gsub(/"/, "", $3); print $3}' include/kernel.h)" = 3.5.2
       - name: Install toolchain and test firmware
         run: |
           sudo apt-get update
@@ -84,12 +84,12 @@ jobs:
       - name: Preserve downloadable artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: kvantos-3.5.1-release
+          name: kvantos-3.5.2-release
           path: packages/
       - name: Preserve GUI previews
         uses: actions/upload-artifact@v4
         with:
-          name: kvantos-3.5.1-gui-previews
+          name: kvantos-3.5.2-gui-previews
           path: |
             build/gui-visual/*.png
             build/user-surface/**/*.png
@@ -99,12 +99,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # Never replace a published version or its assets.
-          if gh release view v3.5.1 >/dev/null 2>&1; then
-            echo 'Release v3.5.1 already exists; refusing to overwrite it.' >&2
+          if gh release view v3.5.2 >/dev/null 2>&1; then
+            echo 'Release v3.5.2 already exists; refusing to overwrite it.' >&2
             exit 1
           fi
-          gh release create v3.5.1 --verify-tag --latest \
-            --title 'KvantOS 3.5.1 — procfs и shared GUI' --notes-file RELEASE.ru.md \
+          gh release create v3.5.2 --verify-tag --latest \
+            --title 'KvantOS 3.5.2 — procfs, shared GUI и изменяемые окна' --notes-file RELEASE.ru.md \
             packages/*.tar.gz packages/*.iso packages/*.img \
             packages/*.bin packages/*.efi packages/*.kapp packages/*SHA256SUMS.txt
       - name: API-readable failure details
@@ -121,7 +121,7 @@ jobs:
           paths=[*Path('build').rglob('*.log'),*Path('build').rglob('*.serial')]
           paths=sorted((p for p in paths if p.is_file()),key=lambda p:p.stat().st_mtime,reverse=True)
           text='\n'.join(str(p)+'\n'+p.read_text(errors='replace')[-7000:] for p in paths)[:45000]
-          payload={'name':'Release failure details','head_sha':os.environ['HEAD_SHA'],'status':'completed','conclusion':'neutral','output':{'title':'Release 3.5.1 failure diagnostics','summary':'Diagnostic log only; all release gates remain mandatory.','text':'```text\n'+text+'\n```'}}
+          payload={'name':'Release failure details','head_sha':os.environ['HEAD_SHA'],'status':'completed','conclusion':'neutral','output':{'title':'Release 3.5.2 failure diagnostics','summary':'Diagnostic log only; all release gates remain mandatory.','text':'```text\n'+text+'\n```'}}
           Path('build/release-diagnostic.json').write_text(json.dumps(payload))
           PY
           gh api --method POST "repos/$GH_REPO/check-runs" --input build/release-diagnostic.json
@@ -129,7 +129,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: kvantos-3.5.1-release-diagnostics
+          name: kvantos-3.5.2-release-diagnostics
           path: |
             build/release.log
             build/**/*.log

@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.5.2 — resizable/maximizable windows (2026-12-12)
+
+* Windows are Windows-like resizable and maximizable: all 8 edges/corners
+  drag to resize (min 240x160, clamped to the desktop), a third caption button
+  (maximize/restore) appears next to min/close, double-click on the caption
+  toggles maximize, Alt+Enter does too, and dragging a maximized window by its
+  caption or border restores it before resizing/moving. Desktop icons now open
+  their application only on a double click (single click selects). Note: this
+  is chrome only - the shared ARGB8888 surface in ABI4 protocol2 is still
+  fixed at 420x300 and clipped, not stretched.
+* Text clipping fixes from a display audit: term/sysmon/settings/widget_check/
+  files status/store/app_user/panel banners no longer paint past window edges
+  in EN and RU.
+
+
 ## 3.5.1 — direct BIOS loader memory fix (2026-10-26)
 
 - Fix kernel/app bounce reads overwriting E820/VBE firmware buffers and the

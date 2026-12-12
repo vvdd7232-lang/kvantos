@@ -23,13 +23,103 @@ typedef struct {
     int  app;                 /* which application is inside */
     u32  accent;
     i32  scroll;
+    int  maximized;           /* fills the whole working desktop area */
+    i32  saved_x, saved_y, saved_w, saved_h;  /* geometry before maximize */
 } window_t;
+/* Windows-like window chrome: frame band for resize, and a floor so a
+   window can never be dragged to an unusable size. */
+#define RESIZE_HANDLE  6
+#define MIN_WIN_W      240
+#define MIN_WIN_H      160
 
 static window_t wins[MAX_WIN];
 static int      z_order[MAX_WIN];       /* z_order[0] is the bottom-most */
 static int      win_count = 0;
 static int      dragging = -1;
 static i32      drag_dx, drag_dy;
+
+/* Pending confirmation of a resolution change (the 15-second undo). */
+static int      revert_armed = 0;
+static vmode_t  revert_mode;
+static u64      revert_deadline = 0;
+static u32      scr_w, scr_h;
+
+/* Window resizing: the 8 edges/corners of a window act as handles. */
+enum {
+    RESIZE_NONE = 0,
+    RESIZE_E, RESIZE_W, RESIZE_N, RESIZE_S,
+    RESIZE_NE, RESIZE_NW, RESIZE_SE, RESIZE_SW
+};
+static int resizing = -1;          /* window being resized */
+static int resize_zone = RESIZE_NONE;
+static i32 orig_x, orig_y, orig_w, orig_h, orig_mx, orig_my;
+
+/* Pending grab: the press on a caption/border is not a drag yet - the grab
+   only commits after the pointer moved enough. This keeps a double-click
+   from restoring and re-maximizing a window. */
+static int pending_id = -1;        /* window whose caption/edge was pressed */
+static int pending_kind = -1;      /* 0 = titlebar drag, 1 = resize */
+static int pending_zone = RESIZE_NONE;
+static i32 pending_mx, pending_my;
+static int pending_dbl = 0;
+
+/* Double-click detection: a second press on the same spot inside ~0.4 s
+   toggles the maximize state of the window under the cursor. */
+static u64  last_press_tick = 0;
+static i32  last_press_x = -1, last_press_y = -1;
+
+static int click_was_double(i32 mx, i32 my) {
+    u64 now = timer_ticks();
+    u32 hz = timer_hz();
+    const u64 window = (u64)hz / 2;   /* double-click within ~500 ms */
+    int dx = mx - last_press_x, dy = my - last_press_y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int dbl = last_press_tick && (now - last_press_tick) < window && dx < 24 && dy < 24;
+    last_press_tick = now;
+    last_press_x = mx; last_press_y = my;
+    return dbl;
+}
+
+/* The working desktop area is the full screen minus the taskbar. */
+static i32 desktop_max_h(void) { return (i32)scr_h - PANEL_H; }
+
+static void win_maximize(window_t *v) {
+    if (v->maximized || !v->used) return;
+    v->saved_x = v->x; v->saved_y = v->y; v->saved_w = v->w; v->saved_h = v->h;
+    v->maximized = 1;
+    v->x = 0; v->y = 0; v->w = scr_w; v->h = desktop_max_h();
+}
+
+static void win_restore(window_t *v) {
+    if (!v->maximized || !v->used) return;
+    v->x = v->saved_x; v->y = v->saved_y; v->w = v->saved_w; v->h = v->saved_h;
+    v->maximized = 0;
+}
+
+static void win_toggle_maximize(window_t *v) {
+    if (v->maximized) win_restore(v);
+    else               win_maximize(v);
+}
+
+static int window_resize_at(const window_t *v, i32 mx, i32 my) {
+    if (!v->used || !v->visible || v->minimized) return RESIZE_NONE;
+    i32 e = RESIZE_HANDLE;
+    int left  = mx >= v->x && mx < v->x + e;
+    int right = mx >= v->x + v->w - e && mx < v->x + v->w;
+    /* the top edge is a narrow hairline so the caption text stays draggable */
+    int top   = my >= v->y && my < v->y + 4;
+    int bot   = my >= v->y + v->h - e && my < v->y + v->h;
+    if (left && top)   return RESIZE_NW;
+    if (right && top)  return RESIZE_NE;
+    if (left && bot)   return RESIZE_SW;
+    if (right && bot)  return RESIZE_SE;
+    if (top)           return RESIZE_N;
+    if (bot)           return RESIZE_S;
+    if (left)          return RESIZE_W;
+    if (right)         return RESIZE_E;
+    return RESIZE_NONE;
+}
 static int      running = 0;
 static int store_format_confirm;
 static store_format_request_t store_format_request;
@@ -44,11 +134,6 @@ static fb_clip_rect_t dirty_rects[GUI_MAX_DIRTY];
 static int dirty_count = 0;
 static int dirty_all = 0;
 
-/* Pending confirmation of a resolution change (the 15-second undo). */
-static int      revert_armed = 0;
-static vmode_t  revert_mode;
-static u64      revert_deadline = 0;
-static u32      scr_w, scr_h;
 
 /* palette */
 static u32 C_DESK2, C_PANEL, C_PANEL2, C_WIN, C_WINBORDER;
@@ -407,27 +492,27 @@ static void app_sysmon(window_t *v, i32 cx, i32 cy, i32 cw) {
     u32 used  = pmm_used_frames() * 4096;
     u32 pct   = total ? (used / 1024) * 100u / (total / 1024) : 0;
 
-    fb_text(cx + 12, y, T("Physical memory", "Физическая память"), C_TEXT, 0xFFFFFFFF); y += 20;
+    label_fit(cx + 12, y, cw - 24, T("Physical memory", "Физическая память"), C_TEXT, 0); y += 20;
     ksnprintf(line, sizeof(line), T("%u of %u MiB (%u%%)", "%u из %u МиБ (%u%%)"),
               used / 1048576, total / 1048576, pct);
-    fb_text(cx + 12, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 18;
+    label_fit(cx + 12, y, cw - 24, line, C_TEXT_DIM, 0); y += 18;
     draw_bar(cx + 12, y, cw - 24, pct, C_GREEN); y += 26;
 
     u32 ht, hu, hb;
     heap_stats(&ht, &hu, &hb);
-    fb_text(cx + 12, y, T("Kernel heap", "Куча ядра"), C_TEXT, 0xFFFFFFFF); y += 20;
+    label_fit(cx + 12, y, cw - 24, T("Kernel heap", "Куча ядра"), C_TEXT, 0); y += 20;
     ksnprintf(line, sizeof(line), T("%u KiB of %u KiB, %u blocks", "%u КиБ из %u КиБ, блоков %u"), hu / 1024, ht / 1024, hb);
-    fb_text(cx + 12, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 18;
+    label_fit(cx + 12, y, cw - 24, line, C_TEXT_DIM, 0); y += 18;
     draw_bar(cx + 12, y, cw - 24, ht ? (hu / 64) * 100u / (ht / 64) : 0, C_ACCENT); y += 26;
 
     u32 s = timer_seconds();
     ksnprintf(line, sizeof(line), T("Uptime: %uh %um %us", "Работает: %u ч %u мин %u с"), s / 3600, (s / 60) % 60, s % 60);
-    fb_text(cx + 12, y, line, C_TEXT, 0xFFFFFFFF); y += 18;
+    label_fit(cx + 12, y, cw - 24, line, C_TEXT, 0); y += 18;
     ksnprintf(line, sizeof(line), T("PIT ticks: %u at %u Hz", "Тиков PIT: %u при %u Гц"), (u32)timer_ticks(), timer_hz());
-    fb_text(cx + 12, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 24;
+    label_fit(cx + 12, y, cw - 24, line, C_TEXT_DIM, 0); y += 24;
 
     ksnprintf(line, sizeof(line), T("Scheduler tasks (%u)", "Задачи планировщика (%u)"), task_count());
-    fb_text(cx + 12, y, line, C_TEXT, 0xFFFFFFFF); y += 20;
+    label_fit(cx + 12, y, cw - 24, line, C_TEXT, 0); y += 20;
 
     task_t *cur = task_current(), *t = cur;
     int guard = 12;
@@ -435,11 +520,12 @@ static void app_sysmon(window_t *v, i32 cx, i32 cy, i32 cw) {
         const char *st = t->state == TASK_READY ? T("ready", "готова") :
                          t->state == TASK_SLEEPING ? T("sleeping", "спит") : T("stopped", "стоп");
         ksnprintf(line, sizeof(line), "#%u %s", t->id, t->name);
-        fb_text(cx + 20, y, line, C_TEXT, 0xFFFFFFFF);
-        fb_text(cx + 20 + 150, y, st,
-                t->state == TASK_READY ? C_GREEN : C_TEXT_DIM, 0xFFFFFFFF);
+        /* name keeps its column; long names never reach the state column */
+        label_fit(cx + 20, y, (i32)150 - 8, line, C_TEXT, 0);
+        label_fit(cx + 20 + 150, y, 76, st,
+                t->state == TASK_READY ? C_GREEN : C_TEXT_DIM, 0);
         ksnprintf(line, sizeof(line), "%u", t->switches);
-        fb_text(cx + 20 + 230, y, line, C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(cx + 20 + 230, y, (cw - 250) > 0 ? cw - 250 : 1, line, C_TEXT_DIM, 0);
         y += 16;
         t = t->next;
     } while (t != cur && guard-- > 0 && y < v->y + v->h - 20);
@@ -590,7 +676,10 @@ static void fm_draw_pane(window_t *v, int win, int idx, i32 px, i32 py, i32 pw, 
 /* the file preview, drawn over the panes */
 static void fm_draw_view(window_t *v, int win, i32 cx, i32 cy, i32 cw, i32 ch) {
     i32 w = cw - 40, h = ch - 40;
-    if (w < 240) w = 240;
+    if (w < 120) w = cw - 20;      /* narrow clients: keep the modal inside the window */
+    if (h < 40) h = ch - 16;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
     i32 x = cx + 20, y = cy + 20;
 
     fb_fill(x + 4, y + 4, w, h, fb_rgb(0, 0, 0));      /* a soft shadow */
@@ -631,7 +720,11 @@ static void fm_draw_view(window_t *v, int win, i32 cx, i32 cy, i32 cw, i32 ch) {
                 row[o++] = (c >= 32 && c < 127) ? (char)c : '.';
             }
             row[o] = 0;
-            fb_text(x + 10, ty, row, C_TEXT, 0xFFFFFFFF);
+            /* clip the dump to the preview width and never out of the window */
+            char clipped[96];
+            /* fit_name must never see a negative max width */
+            fit_name(clipped, sizeof(clipped), row, w > 20 ? (u32)(w - 20) / 8 : 0);
+            fb_text(x + 10, ty, clipped, C_TEXT, 0xFFFFFFFF);
             ty += 16;
         }
     } else {
@@ -728,7 +821,7 @@ static void app_files(window_t *v, i32 cx, i32 cy, i32 cw) {
     fb_fill(cx + 1, sy, cw - 2, 21, C_FIELD_ALT);
 
     u32 col=fm_status_colour();
-    fb_text(cx+10,sy+3,fm_status_text(),col?col:C_TEXT_DIM,0xFFFFFFFF);
+    if (cw > 24) label_fit(cx+10,sy+3,cw-20,fm_status_text(),col?col:C_TEXT_DIM,0);
 
     if (fm_view_is_open())      fm_draw_view(v, win, cx, cy, cw, ch);
     if (fm_confirm_pending())   fm_draw_confirm(win, cx, cy, cw, ch);
@@ -819,13 +912,16 @@ static void app_term(window_t *v, i32 cx, i32 cy, i32 cw) {
     fb_fill(cx + 6, cy + 6, cw - 12, ch - 6, fb_rgb(20, 30, 43));
     i32 y = cy + 12;
     for (int i = 0; i < term_row && i < TERM_ROWS; i++) {
-        fb_text(cx + 12, y, term_buf[i],
-                term_buf[i][0] == 'k' ? fb_rgb(119, 199, 244) : C_TERM_TEXT, 0xFFFFFFFF);
+        /* long lines are clipped, never past the window border */
+        if (cw > 24) label_fit(cx + 12, y, cw - 24, term_buf[i],
+                term_buf[i][0] == 'k' ? fb_rgb(119, 199, 244) : C_TERM_TEXT, 0);
         y += 16;
     }
-    char prompt[TERM_COLS + 12];
-    ksnprintf(prompt, sizeof(prompt), "kvant$ %s_", term_input);
-    fb_text(cx + 12, y, prompt, fb_rgb(117, 226, 163), 0xFFFFFFFF);
+    if (cw > 24) {
+        char prompt[TERM_COLS + 12];
+        ksnprintf(prompt, sizeof(prompt), "kvant$ %s_", term_input);
+        label_fit(cx + 12, y, cw - 24, prompt, fb_rgb(117, 226, 163), 0);
+    }
 }
 
 /* the canvas for drawing with the mouse */
@@ -884,8 +980,10 @@ static void widget_check(int win, int id, i32 x, i32 y,
         for (int i = 0; i < 4; i++) fb_pixel((u32)(x + 4 + i), (u32)(y + 8 + i), C_WHITE);
         for (int i = 0; i < 6; i++) fb_pixel((u32)(x + 7 + i), (u32)(y + 11 - i), C_WHITE);
     }
-    fb_text(x + 24, y, label, C_TEXT, 0xFFFFFFFF);
-    hit_add(win, id, x, y, 24 + (i32)utf8_len(label) * 8, 18);
+    char clipped[96];
+    fit_name(clipped, sizeof(clipped), label, 27);   /* 27 chars = 216 px */
+    fb_text(x + 24, y, clipped, C_TEXT, 0xFFFFFFFF);
+    hit_add(win, id, x, y, 24 + (i32)utf8_len(clipped) * 8, 18);
 }
 
 static void section(i32 x, i32 y, i32 w, const char *title) {
@@ -935,18 +1033,18 @@ static void app_settings(window_t *v, i32 cx, i32 cy, i32 cw) {
 
         ksnprintf(line, sizeof(line), T("Current mode: %u x %u, %u bpp", "Текущий режим: %u x %u, %u бит"),
                   cur.width, cur.height, cur.bpp);
-        fb_text(cx + 14, y, line, C_TEXT, 0xFFFFFFFF);
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT, 0);
         y += 18;
         ksnprintf(line, sizeof(line), T("Adapter: %s", "Видеокарта: %s"), gui_gpu_name());
-        fb_text(cx + 14, y, line, C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT_DIM, 0);
         y += 24;
 
         section(cx + 14, y, cw - 28, T("Screen resolution", "Разрешение экрана"));
         y += 26;
 
         if (!vbe_can_modeset()) {
-            fb_text(cx + 14, y, T("This adapter cannot change mode", "Видеокарта не поддерживает смену режима"),
-                    C_RED, 0xFFFFFFFF);
+            label_fit(cx + 14, y, cw - 28, T("This adapter cannot change mode", "Видеокарта не поддерживает смену режима"),
+                    C_RED, 0);
             y += 20;
         } else {
             u32 vram = vbe_vram_bytes();
@@ -1031,32 +1129,32 @@ static void app_settings(window_t *v, i32 cx, i32 cy, i32 cw) {
         y += 26;
 
         ksnprintf(line, sizeof(line), "%s %s", KV_NAME, KV_VERSION);
-        fb_text(cx + 14, y, line, C_TEXT, 0xFFFFFFFF); y += 18;
-        fb_text(cx + 14, y, KV_ARCH, C_TEXT_DIM, 0xFFFFFFFF); y += 18;
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT, 0); y += 18;
+        label_fit(cx + 14, y, cw - 28, KV_ARCH, C_TEXT_DIM, 0); y += 18;
 
         char brand[52];
         cpu_brand(brand);
-        fb_text(cx + 14, y, brand, C_TEXT_DIM, 0xFFFFFFFF); y += 24;
+        label_fit(cx + 14, y, cw - 28, brand, C_TEXT_DIM, 0); y += 24;
 
         u32 total = pmm_total_bytes(), used = pmm_used_frames() * 4096;
         ksnprintf(line, sizeof(line), T("Memory: %u of %u MiB", "Память: %u из %u МиБ"),
                   used / 1048576, total / 1048576);
-        fb_text(cx + 14, y, line, C_TEXT, 0xFFFFFFFF); y += 18;
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT, 0); y += 18;
 
         u32 ht, hu, hb;
         heap_stats(&ht, &hu, &hb);
         ksnprintf(line, sizeof(line), T("Heap: %u of %u KiB, %u blocks", "Куча: %u из %u КиБ, блоков %u"),
                   hu / 1024, ht / 1024, hb);
-        fb_text(cx + 14, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 18;
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT_DIM, 0); y += 18;
 
         u32 s = timer_seconds();
         ksnprintf(line, sizeof(line), T("Uptime: %uh %um %us", "Работает: %u ч %u мин %u с"),
                   s / 3600, (s / 60) % 60, s % 60);
-        fb_text(cx + 14, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 18;
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT_DIM, 0); y += 18;
 
         ksnprintf(line, sizeof(line), T("Tasks: %u, PCI devices: %u", "Задач: %u, устройств PCI: %u"),
                   task_count(), pci_count());
-        fb_text(cx + 14, y, line, C_TEXT_DIM, 0xFFFFFFFF); y += 28;
+        label_fit(cx + 14, y, cw - 28, line, C_TEXT_DIM, 0); y += 28;
 
         section(cx + 14, y, cw - 28, T("Session", "Сеанс"));
         y += 26;
@@ -1144,13 +1242,16 @@ static void store_apps_from_ram(window_t *v, int wid, i32 x, i32 y, i32 cw) {
     int shown = 0;
     char line[96];
 
-    fb_text(x, y, T("Applications from the boot image:", "Приложения из загрузочного образа:"), C_TEXT, 0xFFFFFFFF);
+    label_fit(x, y, cw - 24, T("Applications from the boot image:", "Приложения из загрузочного образа:"), C_TEXT, 0);
     y += 20;
 
     i32 list_h = v->h - TITLE_H - 40 - (y - v->y);
     if (list_h < 40) list_h = 40;
     fb_fill(x, y, cw - 24, list_h, C_FIELD);
     fb_rect(x, y, cw - 24, list_h, C_FIELD_BORDER);
+
+    i32 name_w = cw - 193;        /* name column: leaves room for size and run */
+    if (name_w < 80) name_w = cw - 40;
 
     for (int i = 0; i < RAMFS_MAX_FILES && shown < (list_h - 8) / 20; i++) {
         if (!tbl[i].used) continue;
@@ -1161,16 +1262,16 @@ static void store_apps_from_ram(window_t *v, int wid, i32 x, i32 y, i32 cw) {
         int running = kapp_loaded() && !strcmp(kapp_filename(), tbl[i].name);
         if (running) fb_fill(x + 2, iy - 1, cw - 28, 19, C_SELECT);
 
-        fb_text(x + 8, iy, tbl[i].name, running ? C_ACCENT : C_TEXT, 0xFFFFFFFF);
+        label_fit(x + 8, iy, name_w, tbl[i].name, running ? C_ACCENT : C_TEXT, 0);
         ksnprintf(line, sizeof(line), T("%u KiB", "%u КиБ"), (tbl[i].size + 1023) / 1024);
-        fb_text(x + 270, iy, line, C_TEXT_DIM, 0xFFFFFFFF);
-        fb_text(x + 350, iy, running ? T("running", "запущено") : T("run", "запустить"),
-                running ? C_GREEN : C_ACCENT, 0xFFFFFFFF);
-        hit_add(wid, W_ST_RAM0 + i, x + 2, iy - 1, 430, 19);
+        label_fit(x + cw - 170, iy, 78, line, C_TEXT_DIM, 0);
+        label_fit(x + cw - 92, iy, 76, running ? T("running", "запущено") : T("run", "запустить"),
+                running ? C_GREEN : C_ACCENT, 0);
+        hit_add(wid, W_ST_RAM0 + i, x + 2, iy - 1, cw - 4, 19);
         shown++;
     }
     if (!shown)
-        fb_text(x + 10, y + 10, T("No applications in the image.", "В образе приложений нет."), C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(x + 10, y + 10, cw - 24, T("No applications in the image.", "В образе приложений нет."), C_TEXT_DIM, 0);
 }
 
 static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
@@ -1181,9 +1282,9 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
 
     /* --- disk information --- */
     if (!ata_present()) {
-        fb_text(x, y, T("No disk found — installation unavailable.", "Диск не найден — установка недоступна."), C_YELLOW, 0xFFFFFFFF);
+        label_fit(x, y, cw - 24, T("No disk found — installation unavailable.", "Диск не найден — установка недоступна."), C_YELLOW, 0);
         y += 20;
-        fb_text(x, y, T("The programs below run straight from the image.", "Программы ниже запускаются прямо из образа."), C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(x, y, cw - 24, T("The programs below run straight from the image.", "Программы ниже запускаются прямо из образа."), C_TEXT_DIM, 0);
         y += 26;
         /* Applications are available even without a disk: they came
            from the boot image and live in ramfs. */
@@ -1193,10 +1294,10 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
 
     int d = ata_boot_drive();
     ksnprintf(line, sizeof(line), T("Disk: %s", "Диск: %s"), ata_model(d));
-    fb_text(x, y, line, C_TEXT, 0xFFFFFFFF);
+    label_fit(x, y, cw - 24, line, C_TEXT, 0);
     y += 18;
     ksnprintf(line, sizeof(line), T("Size: %u MiB", "Объём: %u МиБ"), ata_size_mb(d));
-    fb_text(x, y, line, C_TEXT_DIM, 0xFFFFFFFF);
+    label_fit(x, y, cw - 24, line, C_TEXT_DIM, 0);
     y += 22;
 
     /* Installing the system onto the hard disk. Shown only when we
@@ -1204,25 +1305,27 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
     if (setup_available()) {
         fb_fill(x, y, cw - 24, 58, fb_rgb(255, 247, 220));
         fb_rect(x, y, cw - 24, 58, fb_rgb(204, 173, 100));
-        fb_text(x + 8, y + 6, T("Install KvantOS onto this disk", "Установить KvantOS на этот диск"),
-                C_YELLOW, 0xFFFFFFFF);
+        label_fit(x + 8, y + 6, cw - 40, T("Install KvantOS onto this disk", "Установить KvantOS на этот диск"),
+                C_YELLOW, 0);
 
         fb_round_fill(x + 8, y + 26, 130, 24, C_ACCENT);
-        fb_text(x + 20, y + 30, T("Install", "Установить"), C_WHITE, 0xFFFFFFFF);
+        fb_text_center(x + 8, y + 30, 130, T("Install", "Установить"), C_WHITE, 0xFFFFFFFF);
         hit_add(wid, W_ST_SETUP, x + 8, y + 26, 130, 24);
 
         fb_round_fill(x + 148, y + 26, 190, 24, C_BUTTON);
-        fb_text(x + 158, y + 30, T("Install, keeping files", "Установить, сохранив файлы"), C_TEXT, 0xFFFFFFFF);
+        char keep_label[32];
+        fit_name(keep_label, sizeof(keep_label), T("Install, keeping files", "Установить, сохранив файлы"), 23);
+        fb_text_center(x + 148, y + 30, 190, keep_label, C_TEXT, 0xFFFFFFFF);
         hit_add(wid, W_ST_SETUP_KEEP, x + 148, y + 26, 190, 24);
         y += 66;
     }
 
     if (!kvfs_mounted()) {
-        fb_text(x,y,T("KvFS is not mounted.", "KvFS не подключена."),C_YELLOW,0xFFFFFFFF);y+=20;
-        fb_text(x,y,T("Data may exist; formatting is not recovery.", "Данные могут быть; форматирование не восстановление."),C_TEXT_DIM,0xFFFFFFFF);y+=26;
+        label_fit(x,y,cw-24,T("KvFS is not mounted.", "KvFS не подключена."),C_YELLOW,0);y+=20;
+        label_fit(x,y,cw-24,T("Data may exist; formatting is not recovery.", "Данные могут быть; форматирование не восстановление."),C_TEXT_DIM,0);y+=26;
         widget_chip(wid,W_ST_REFRESH,x,y,230,26,T("Check / mount KvFS", "Проверить / подключить"),0);
         widget_chip(wid,W_ST_FORMAT,x+238,y,240,26,T("Erase / format...", "Стереть / разметить..."),0);y+=34;
-        if(store_msg[0] && timer_ticks()<store_msg_until)fb_text(x,y,store_msg,C_ACCENT,0xFFFFFFFF);
+        if(store_msg[0] && timer_ticks()<store_msg_until) label_fit(x,y,cw-24,store_msg,C_ACCENT,0);
         y+=24;
 
         /* With no disk the programs still run straight from the image.
@@ -1234,10 +1337,10 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
     u32 mb, kb, nf;
     kvfs_stats(&mb, &kb, &nf);
     ksnprintf(line, sizeof(line), T("KvFS: %u files, %u KiB used", "KvFS: %u файлов, занято %u КиБ"), nf, kb);
-    fb_text(x, y, line, C_GREEN, 0xFFFFFFFF);
+    label_fit(x, y, cw - 24, line, C_GREEN, 0);
     y += 24;
 
-    fb_text(x, y, T("Installed programs:", "Установленные программы:"), C_TEXT, 0xFFFFFFFF);
+    label_fit(x, y, cw - 24, T("Installed programs:", "Установленные программы:"), C_TEXT, 0);
     y += 20;
 
     /* --- the application list --- */
@@ -1251,6 +1354,8 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
     char nm[44];
     u32 sz;
     int is_exec;
+    i32 name_w = cw - 258;    /* leaves room for size, run and delete columns */
+    if (name_w < 90) name_w = cw - 40;
     for (int i = 0; i < 64 && shown < (list_h - 8) / 20; i++) {
         if (kvfs_list(i, nm, &sz, &is_exec) < 0) break;
         if (!is_exec) continue;                     /* only programs are listed */
@@ -1259,24 +1364,23 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
         int running = kapp_loaded() && !strcmp(kapp_filename(), nm);
         if (running) fb_fill(x + 2, iy - 1, cw - 28, 19, C_SELECT);
 
-        ksnprintf(line, sizeof(line), "%s", nm);
-        fb_text(x + 8, iy, line, running ? C_ACCENT : C_TEXT, 0xFFFFFFFF);
+        label_fit(x + 8, iy, name_w, nm, running ? C_ACCENT : C_TEXT, 0);
 
         ksnprintf(line, sizeof(line), T("%u KiB", "%u КиБ"), (sz + 1023) / 1024);
-        fb_text(x + 270, iy, line, C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(x + cw - 236, iy, 78, line, C_TEXT_DIM, 0);
 
-        fb_text(x + 350, iy, running ? T("running", "запущено") : T("run", "запустить"),
-                running ? C_GREEN : C_ACCENT, 0xFFFFFFFF);
-        hit_add(wid, W_ST_ITEM0 + i, x + 2, iy - 1, 430, 19);
+        label_fit(x + cw - 160, iy, 74, running ? T("running", "запущено") : T("run", "запустить"),
+                running ? C_GREEN : C_ACCENT, 0);
+        hit_add(wid, W_ST_ITEM0 + i, x + 2, iy - 1, cw - 4, 19);
 
-        fb_text(x + 450, iy, T("delete", "удалить"), C_RED, 0xFFFFFFFF);
-        hit_add(wid, W_ST_DEL0 + i, x + 446, iy - 1, 70, 19);
+        label_fit(x + cw - 72, iy, 60, T("delete", "удалить"), C_RED, 0);
+        hit_add(wid, W_ST_DEL0 + i, x + cw - 72, iy - 1, 66, 19);
         shown++;
     }
     if (!shown) {
-        fb_text(x + 10, list_y + 10, T("Nothing installed yet.", "Пока ничего не установлено."), C_TEXT_DIM, 0xFFFFFFFF);
-        fb_text(x + 10, list_y + 30, T("Build a sample from sdk/ and put it", "Соберите пример из sdk/ и запишите"), C_TEXT_DIM, 0xFFFFFFFF);
-        fb_text(x + 10, list_y + 48, T("on the disk with the install command.", "на диск командой install."), C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(x + 10, list_y + 10, cw - 24, T("Nothing installed yet.", "Пока ничего не установлено."), C_TEXT_DIM, 0);
+        label_fit(x + 10, list_y + 30, cw - 24, T("Build a sample from sdk/ and put it", "Соберите пример из sdk/ и запишите"), C_TEXT_DIM, 0);
+        label_fit(x + 10, list_y + 48, cw - 24, T("on the disk with the install command.", "на диск командой install."), C_TEXT_DIM, 0);
     }
 
     /* --- bottom row --- */
@@ -1286,10 +1390,10 @@ static void app_store(window_t *v, i32 cx, i32 cy, i32 cw) {
     hit_add(wid, W_ST_REFRESH, x, by, 96, 24);
 
     if (store_msg[0] && timer_ticks() < store_msg_until)
-        fb_text(x + 110, by + 4, store_msg, C_ACCENT, 0xFFFFFFFF);
+        label_fit(x + 110, by + 4, (cw - 24) - 110, store_msg, C_ACCENT, 0);
     else if (kapp_loaded()) {
         ksnprintf(line, sizeof(line), T("Running: %s", "Работает: %s"), kapp_name());
-        fb_text(x + 110, by + 4, line, C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(x + 110, by + 4, (cw - 24) - 110, line, C_TEXT_DIM, 0);
     }
 }
 
@@ -1306,9 +1410,9 @@ static void app_user(window_t *v, i32 cx, i32 cy, i32 cw) {
 
     if (!kapp_loaded()) {
         fb_fill(cx, cy, cw, ch, C_WIN);
-        fb_text(cx + 14, cy + 16, T("No application loaded.", "Приложение не загружено."), C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(cx + 14, cy + 16, (cw - 28) > 0 ? cw - 28 : 1, T("No application loaded.", "Приложение не загружено."), C_TEXT_DIM, 0);
         const char *e = kapp_last_error();
-        if (e && e[0]) fb_text(cx + 14, cy + 38, e, C_RED, 0xFFFFFFFF);
+        if (e && e[0]) label_fit(cx + 14, cy + 38, (cw - 28) > 0 ? cw - 28 : 1, e, C_RED, 0);
         return;
     }
 
@@ -1331,9 +1435,7 @@ static void app_user(window_t *v, i32 cx, i32 cy, i32 cw) {
         char trust[192];
         ksnprintf(trust,sizeof(trust),kapp_isolated()?T("ABI4/CPL3 | %s","ABI4/CPL3 | %s"):
                   T("Trusted/kernel | %s","Доверенное/ядро | %s"),st && st[0]?st:kapp_name());
-        st=trust;
-        fb_text(cx + 8, cy + uh + 2, (st && st[0]) ? st : kapp_name(),
-                C_TEXT_DIM, 0xFFFFFFFF);
+        label_fit(cx + 8, cy + uh + 2, (cw - 16) > 0 ? cw - 16 : 1, trust, C_TEXT_DIM, 0);
     }
 }
 
@@ -1420,11 +1522,12 @@ static int help_click(int id, i32 mx, i32 my) {
 
 /* The frame is separate from client painting so every app shares the
    same chrome, and the host visual test can exercise it without devices. */
-enum { CAPTION_NONE, CAPTION_CLOSE, CAPTION_MINIMIZE };
+enum { CAPTION_NONE, CAPTION_CLOSE, CAPTION_MINIMIZE, CAPTION_MAXIMIZE };
 static int window_caption_at(const window_t *v, i32 mx, i32 my) {
     if (my < v->y + 3 || my >= v->y + 19) return CAPTION_NONE;
     if (mx >= v->x + v->w - 24 && mx < v->x + v->w - 4) return CAPTION_CLOSE;
     if (mx >= v->x + v->w - 48 && mx < v->x + v->w - 27) return CAPTION_MINIMIZE;
+    if (mx >= v->x + v->w - 72 && mx < v->x + v->w - 52) return CAPTION_MAXIMIZE;
     return CAPTION_NONE;
 }
 
@@ -1445,7 +1548,7 @@ static void draw_window_frame(window_t *v, int active) {
                             236, 241, 246, 203, 216, 229);
     fb_fill(v->x + 5, v->y + 2, v->w - 10, 1, C_WHITE);
     fb_fill(v->x + 1, v->y + TITLE_H, v->w - 2, 1, C_WINBORDER);
-    label_fit(v->x + 10, v->y + 3, v->w - 68, v->title, C_TEXT, 1);
+    label_fit(v->x + 10, v->y + 6, v->w - 78, v->title, C_TEXT, 1);
 
     /* Compact, rectangular caption buttons; geometry matches input below. */
     i32 bx = v->x + v->w - 24, by = v->y + 3;
@@ -1455,6 +1558,18 @@ static void draw_window_frame(window_t *v, int active) {
     fb_round_fill_aa(bx - 24, by, 21, 16, 3, C_FIELD_BORDER);
     fb_round_fill_aa(bx - 23, by + 1, 19, 14, 2, C_FIELD_ALT);
     fb_fill(bx - 18, by + 10, 10, 2, C_TEXT);
+    /* Maximize / restore button, drawn as a small square (or double square
+       when the window is already maximized). */
+    fb_round_fill_aa(bx - 48, by, 20, 16, 3, C_FIELD_BORDER);
+    fb_round_fill_aa(bx - 47, by + 1, 18, 14, 2, C_FIELD_ALT);
+    if (v->maximized) {
+        /* two overlapping windows, like the classic restore glyph */
+        fb_rect(bx - 43, by + 2, 9, 7, C_TEXT);
+        fb_fill(bx - 38, by + 5, 9, 8, C_FIELD_ALT);
+        fb_rect(bx - 38, by + 5, 9, 8, C_TEXT);
+    } else {
+        fb_rect(bx - 41, by + 4, 11, 9, C_TEXT);
+    }
 }
 
 static void draw_window(int id, int active) {
@@ -1904,12 +2019,17 @@ static void draw_panel(void) {
         ksnprintf(b, sizeof(b),
                   T("Keep this resolution? Enter - yes, Esc - undo (%u s)",
                     "Оставить это разрешение? Enter - да, Esc - отменить (%u с)"), left);
+        /* never wider than the screen: a short or narrow mode must not
+           paint the banner past the edge */
         i32 bw = (i32)(utf8_len(b) * 8) + 24;
+        if (bw > (i32)scr_w - 8) bw = (i32)scr_w - 8;
+        char bb[96];
+        fit_name(bb, sizeof(bb), b, (u32)(bw - 24) / 8);
         i32 bx0 = ((i32)scr_w - bw) / 2;
         if (bx0 < 0) bx0 = 0;
         fb_round_fill(bx0, 14, bw, 30, fb_rgb(90, 18, 18));
         fb_rect(bx0, 14, bw, 30, C_RED);
-        fb_text(bx0 + 12, 22, b, C_WHITE, 0xFFFFFFFF);
+        fb_text(bx0 + 12, 22, bb, C_WHITE, 0xFFFFFFFF);
     }
 
     /* the Start button */
@@ -2468,7 +2588,18 @@ static int settings_click(int id, i32 mx, i32 my) {
 static void handle_click(i32 mx, i32 my, int pressed) {
     i32 py = (i32)scr_h - PANEL_H;
 
-    if (!pressed) { dragging = ed_drag_win = -1; return; }
+    if (!pressed) {
+        if (pending_id >= 0 && pending_dbl && pending_kind == 0) {
+            /* Double-click on the caption bar toggles maximize */
+            window_t *v = &wins[pending_id];
+            if (v->used && v->visible && !v->minimized)
+                win_toggle_maximize(v);
+        }
+        dragging = ed_drag_win = resizing = pending_id = -1;
+        pending_kind = -1; pending_zone = RESIZE_NONE; pending_dbl = 0;
+        return;
+    }
+    int dbl = click_was_double(mx, my);
 
     if (mx >= 6 && mx < 84 && my >= py) {
         launcher_open=!launcher_open; damage_full(); return;
@@ -2503,9 +2634,15 @@ static void handle_click(i32 mx, i32 my, int pressed) {
         if (mx < v->x || mx >= v->x + v->w || my < v->y || my >= v->y + v->h) continue;
 
         raise_window(id);
+        int cap = window_caption_at(v, mx, my);
 
+        /* Maximize / restore button */
+        if (cap == CAPTION_MAXIMIZE) {
+            win_toggle_maximize(v);
+            return;
+        }
         /* closing */
-        if (window_caption_at(v, mx, my) == CAPTION_CLOSE) {
+        if (cap == CAPTION_CLOSE) {
             if(v->app==APP_EDIT || v->app==APP_DEV) {
                 editor=v->app==APP_DEV?&dev_editor:&note_editor;
                 if(ed_name_mode) { ed_cancel(); return; }
@@ -2514,15 +2651,23 @@ static void handle_click(i32 mx, i32 my, int pressed) {
             return;
         }
         /* Minimise without closing; the taskbar restores the window. */
-        if (window_caption_at(v, mx, my) == CAPTION_MINIMIZE) {
+        if (cap == CAPTION_MINIMIZE) {
             wins[id].minimized = 1;
             return;
         }
-        /* dragging by the title bar */
+        /* Resize by dragging the window border */
+        int rzone = window_resize_at(v, mx, my);
+        if (rzone != RESIZE_NONE) {
+            pending_id = id; pending_kind = 1; pending_zone = rzone;
+            pending_mx = mx; pending_my = my; pending_dbl = dbl;
+            dragging = -1;
+            return;
+        }
+        /* dragging by the title bar (double-click toggles maximize on release) */
         if (my < v->y + TITLE_H) {
-            dragging = id;
-            drag_dx = mx - v->x;
-            drag_dy = my - v->y;
+            pending_id = id; pending_kind = 0; pending_zone = RESIZE_NONE;
+            pending_mx = mx; pending_my = my; pending_dbl = dbl;
+            dragging = -1;
             return;
         }
         if (v->app == APP_HELP && help_click(id, mx, my)) return;
@@ -2640,32 +2785,87 @@ static void handle_click(i32 mx, i32 my, int pressed) {
         return;
     }
 
-    /* desktop icons */
+    /* desktop icons: a single click selects, double-click opens */
     for (int i = 0; i < ICON_COUNT; i++) {
         i32 x = icons[i].x - 6, y = icons[i].y - 6;
         if (mx >= x && mx < x + ICON_W && my >= y && my < y + ICON_H) {
-            sel_icon=i;
-            open_app(icons[i].app); /* one click, like the launcher */
+            sel_icon = i;
+            if (dbl) open_app(icons[i].app);
             return;
         }
     }
     sel_icon = -1;
 }
 
-static void handle_drag(i32 mx, i32 my) {
-    if (dragging < 0) return;
-    window_t *v = &wins[dragging];
-    v->x = mx - drag_dx;
-    v->y = my - drag_dy;
+static void clamp_window(window_t *v) {
     if (v->x < -(v->w - 60)) v->x = -(v->w - 60);
     if (v->y < 0) v->y = 0;
     if (v->x > (i32)scr_w - 60) v->x = (i32)scr_w - 60;
     if (v->y > (i32)scr_h - PANEL_H - TITLE_H) v->y = (i32)scr_h - PANEL_H - TITLE_H;
+    /* never push the bottom edge past the taskbar, or the right edge off screen */
+    if (v->y + v->h > (i32)scr_h - PANEL_H) v->h = (i32)scr_h - PANEL_H - v->y;
+    if (v->x + v->w > (i32)scr_w) v->w = (i32)scr_w - v->x;
+}
+
+static void handle_drag(i32 mx, i32 my) {
+    /* ----- window resizing by a border drag ----- */
+    if (resizing >= 0) {
+        window_t *v = &wins[resizing];
+        if (!v->used) { resizing = -1; return; }
+        i32 dx = mx - orig_mx, dy = my - orig_my;
+        i32 right = orig_x + orig_w;
+        i32 bottom = orig_y + orig_h;
+        i32 new_x = v->x, new_y = v->y, new_w = v->w, new_h = v->h;
+
+        /* horizontal: E/SE/NE anchor the left edge, W/SW/NW anchor the right */
+        if (resize_zone == RESIZE_E || resize_zone == RESIZE_SE || resize_zone == RESIZE_NE)
+            new_w = orig_w + dx;
+        else if (resize_zone == RESIZE_W || resize_zone == RESIZE_SW || resize_zone == RESIZE_NW)
+            new_w = orig_w - dx;
+        if (new_w < MIN_WIN_W) new_w = MIN_WIN_W;
+        if (resize_zone == RESIZE_W || resize_zone == RESIZE_SW || resize_zone == RESIZE_NW) {
+            new_x = right - new_w;
+            if (new_x < -(new_w - 60)) { new_x = -(new_w - 60); new_w = right - new_x; }
+        } else if (new_x + new_w > (i32)scr_w) {
+            new_w = (i32)scr_w - new_x;
+        }
+
+        /* vertical: S/SE/SW anchor the top edge, N/NE/NW anchor the bottom */
+        if (resize_zone == RESIZE_S || resize_zone == RESIZE_SE || resize_zone == RESIZE_SW)
+            new_h = orig_h + dy;
+        else if (resize_zone == RESIZE_N || resize_zone == RESIZE_NE || resize_zone == RESIZE_NW)
+            new_h = orig_h - dy;
+        if (new_h < MIN_WIN_H) new_h = MIN_WIN_H;
+        if (resize_zone == RESIZE_N || resize_zone == RESIZE_NE || resize_zone == RESIZE_NW) {
+            new_y = bottom - new_h;
+            if (new_y < 0) { new_y = 0; new_h = bottom; }
+        } else if (new_y + new_h > (i32)scr_h - PANEL_H) {
+            new_h = (i32)scr_h - PANEL_H - new_y;
+        }
+
+        v->x = new_x; v->y = new_y; v->w = new_w; v->h = new_h;
+        clamp_window(v);
+        return;
+    }
+
+    if (dragging < 0) return;
+    window_t *v = &wins[dragging];
+    v->x = mx - drag_dx;
+    v->y = my - drag_dy;
+    clamp_window(v);
 }
 
 static void handle_key(kbd_event_t event) {
     int c=event.key;
     if(c==KEY_LAYOUT) { damage_full(); return; }
+    /* Alt+Enter: toggle the active window's maximize state, like Windows */
+    if ((event.modifiers & KMOD_ALT) && c == '\n') {
+        int top = top_window();
+        if (top >= 0 && wins[top].used && wins[top].visible && !wins[top].minimized) {
+            win_toggle_maximize(&wins[top]);
+        }
+        return;
+    }
     int top = top_window();
     if(top>=0 && wins[top].app==APP_STORE && store_format_confirm) {
         if(c==27){store_format_confirm=0;store_say(T("Format cancelled", "Форматирование отменено"));}
@@ -2961,15 +3161,44 @@ int gui_run(void) {
             gui_damage_after_input(&before, content_win);
         }
         else if (!btn && prev_btn) {
+            gui_snapshot_t before;
+            gui_snapshot_take(&before);
+            int content_win = window_at(mx, my);
             handle_click(mx, my, 0);
+            gui_damage_after_input(&before, content_win);
         }
         else if (btn && prev_btn && mouse_moved) {
-            if (dragging >= 0 && wins[dragging].used) {
+            /* Commit a pending caption/border grab only once the pointer
+               moves past a few pixels - a quick move or a double-click must
+               not turn into a drag. */
+            if (pending_id >= 0 && !wins[pending_id].used) pending_id = -1;
+            if (pending_id >= 0) {
+                i32 pdx = mx - pending_mx, pdy = my - pending_my;
+                if (pdx * pdx + pdy * pdy >= 9) {
+                    window_t *v = &wins[pending_id];
+                    /* Restore a maximized window the first time a resize or
+                       a drag is actually committed, like Windows does. */
+                    if (v->maximized) win_restore(v);
+                    if (pending_kind == 0) {
+                        dragging = pending_id;
+                        drag_dx = mx - v->x;
+                        drag_dy = my - v->y;
+                    } else {
+                        resizing = pending_id; resize_zone = pending_zone;
+                        orig_x = v->x; orig_y = v->y; orig_w = v->w; orig_h = v->h;
+                        orig_mx = mx; orig_my = my;
+                    }
+                    pending_id = -1; pending_kind = -1;
+                    pending_zone = RESIZE_NONE; pending_dbl = 0;
+                }
+            }
+
+            int drag_id = (dragging >= 0) ? dragging : (resizing >= 0 ? resizing : -1);
+            if (drag_id >= 0 && wins[drag_id].used) {
                 gui_snapshot_t before;
                 gui_snapshot_take(&before);
-                int content_win = dragging;
                 handle_drag(mx, my);
-                gui_damage_after_input(&before, content_win);
+                gui_damage_after_input(&before, drag_id);
             } else {
                 int top = top_window();
                 if (top >= 0 && wins[top].app == APP_PAINT) {
@@ -3031,7 +3260,7 @@ int gui_run(void) {
         /* Icon hover: pill + tooltip. The cached desktop is rebuilt only
            when the hover target actually changes. */
         {
-            int hov = (!launcher_open && dragging < 0 &&
+            int hov = (!launcher_open && dragging < 0 && resizing < 0 && pending_id < 0 &&
                        window_at(mx, my) < 0) ? icon_at(mx, my) : -1;
             if (hov != hover_icon) {
                 damage_icon(hover_icon);
