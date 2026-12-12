@@ -45,6 +45,26 @@ class MouseGUI:
                     raise AssertionError(('GUI did not acknowledge mouse button',button))
                 break
 
+    def double_click(self, x, y):
+        # Two real clicks inside the guest's double-click window (~500 ms at
+        # 500 Hz): the desktop only opens icons on a double click since 3.5.2.
+        self.move(x, y)
+        for _ in range(2):
+            self.cmd('mouse_button 1')
+            deadline=time.monotonic()+getattr(self,'click_timeout',8)
+            while time.monotonic()<deadline:
+                if not self.num('running'): raise AssertionError('GUI exited')
+                if self.num('gui_mouse_seen')==1: break
+                time.sleep(.01)
+            else:
+                raise AssertionError('GUI did not acknowledge double-click press')
+            self.cmd('mouse_button 0')
+            deadline=time.monotonic()+getattr(self,'click_timeout',8)
+            while time.monotonic()<deadline:
+                if self.num('gui_mouse_seen')==0: break
+                time.sleep(.01)
+            time.sleep(.03)
+
     def windows(self):
         out = []
         # window_t: x,y,w,h (16) + title[32] (48) + used,visible,minimized (60)
