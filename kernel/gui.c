@@ -3168,6 +3168,14 @@ int gui_run(void) {
             gui_damage_after_input(&before, content_win);
         }
         else if (btn && prev_btn && mouse_moved) {
+            /* Take the damage snapshot BEFORE the pending grab is committed:
+               the commit itself (maximized restore, drag_dx/resp) mutates the
+               window geometry, and the snapshot must cover the region of the
+               pre-commit state or that area is never repainted - stale ghost
+               frames of the old geometry linger on the desktop. */
+            gui_snapshot_t before;
+            gui_snapshot_take(&before);
+
             /* Commit a pending caption/border grab only once the pointer
                moves past a few pixels - a quick move or a double-click must
                not turn into a drag. */
@@ -3195,15 +3203,11 @@ int gui_run(void) {
 
             int drag_id = (dragging >= 0) ? dragging : (resizing >= 0 ? resizing : -1);
             if (drag_id >= 0 && wins[drag_id].used) {
-                gui_snapshot_t before;
-                gui_snapshot_take(&before);
                 handle_drag(mx, my);
                 gui_damage_after_input(&before, drag_id);
             } else {
                 int top = top_window();
                 if (top >= 0 && wins[top].app == APP_PAINT) {
-                    gui_snapshot_t before;
-                    gui_snapshot_take(&before);
                     handle_click(mx, my, 1);  /* paint only on a new mouse sample */
                     gui_damage_after_input(&before, top);
                 }
