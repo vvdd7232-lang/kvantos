@@ -304,6 +304,40 @@ static void api_log(const char *s) { gui_log(s); }
 /* The system language for an application: 0 - English, 1 - Russian. */
 static kv_u32 api_lang(void) { return (kv_u32)kv_lang_get(); }
 
+/* --- ABI 4: window and cursor -------------------------------------- */
+
+/* The chrome around the client area (AdjustWindowRectEx pattern):
+   window size = client size + left + right by top + bottom. */
+static void api_inset(kv_i32 *left, kv_i32 *top, kv_i32 *right, kv_i32 *bottom) {
+    gui_client_borders(left, top, right, bottom);
+}
+
+/* Ask the shell to repaint a client-area region. The window is damaged
+   every frame anyway today, but the hint is what lets a future paint
+   path skip untouched pixels (M7 and friends). */
+static void api_invalidate(kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h) {
+    if (cl_w <= 0 || cl_h <= 0 || w <= 0 || h <= 0) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > cl_w) w = cl_w - x;
+    if (y + h > cl_h) h = cl_h - y;
+    if (w <= 0 || h <= 0) return;
+    gui_damage(cl_x + x, cl_y + y, w, h);
+}
+
+/* Retitle at run time: the caption, the taskbar entry and the status
+   line all follow app_title / the window title. */
+static void api_set_title(const char *s) {
+    if (!s) return;
+    strncpy(app_title, s, sizeof(app_title) - 1);
+    app_title[sizeof(app_title) - 1] = 0;
+    gui_set_app_title(app_title);
+}
+
+/* KV_CURSOR_ARROW / KV_CURSOR_WAIT; anything else falls back to the
+   arrow inside gui_set_cursor(). kapp_unload() restores the arrow. */
+static void api_set_cursor(kv_u32 shape) { gui_set_cursor((i32)shape); }
+
 static kv_api_t api_table = {
     .api_version = KV_API_VERSION,
     .width = api_width,   .height = api_height,
@@ -323,6 +357,8 @@ static kv_api_t api_table = {
     .format = api_format,
     .random = api_random,  .log = api_log,
     .lang = api_lang, .delta_ms = api_delta_ms,
+    .inset = api_inset, .invalidate = api_invalidate,
+    .set_title = api_set_title, .set_cursor = api_set_cursor,
 };
 
 /* ============================================================
@@ -355,11 +391,11 @@ static int check_header(const kapp_header_t *h, u32 filesize) {
                   T("file format version %u, the kernel speaks %u", "формат файла версии %u, ядро понимает %u"), h->version, KAPP_FORMAT_VERSION);
         return -1;
     }
-    if (h->api_version != KV_API_VERSION &&
-        h->api_version != KV_API_LEGACY_VERSION) {
+    if (h->api_version < KV_API_LEGACY_VERSION ||
+        h->api_version > KV_API_VERSION) {
         ksnprintf(last_error, sizeof(last_error),
-                  T("built against ABI %u, the kernel supports ABI %u and %u",
-                    "приложение собрано под ABI %u, ядро поддерживает ABI %u и %u"),
+                  T("built against ABI %u, the kernel supports ABI %u through %u",
+                    "приложение собрано под ABI %u, ядро поддерживает ABI %u..%u"),
                   h->api_version, KV_API_LEGACY_VERSION, KV_API_VERSION);
         return -1;
     }
@@ -415,6 +451,7 @@ void kapp_unload(void) {
     app_delta_time_ms = 0;
     app_last_tick_sample = 0;
     app_tick_started = 0;
+    gui_set_cursor(KV_CURSOR_ARROW);  /* a WAIT must not outlive its app */
 }
 
 /* A suspended DRAW may finish in a later tick/key pump. Never paint from the
@@ -492,7 +529,11 @@ int kapp_load(const char *filename) {
 
     kapp_header_t hdr;
     memcpy(&hdr, tmp, sizeof(hdr));
-    if(hdr.version==2 || hdr.api_version==4) {
+        /* Isolated images: 96-byte header, API version 4 (the format
+           marker), KV format 2. Normal images: 64-byte header — route by
+           the header size alone, never by api_version, or a legitimate
+           ABI-4 application would be handed to the isolated loader. */
+        if(hdr.version==2 || hdr.header_size==96) {
         if(ku_app_load(tmp,(u32)got,isolated_sink,isolated_text_sink,isolated_line_sink,NULL)) {
             strncpy(last_error,ku_app_error(),sizeof(last_error));last_error[sizeof(last_error)-1]=0;kfree(tmp);return -1;
         }
@@ -520,10 +561,15 @@ int kapp_load(const char *filename) {
     else {strncpy(app_title,filename,sizeof(app_title));app_title[sizeof(app_title)-1]=0;}
     app_status[0] = 0;
 
-    /* The new field is appended to the table, so old ABI-2 binaries see
-       their original prefix unchanged. Keep the advertised version exact. */
+    /* Appended fields are exposed only from the ABI that introduced
+       them, so old binaries see their original prefix unchanged and
+       keep running. Keep the advertised version exact. */
     api_table.api_version = hdr.api_version;
-    api_table.delta_ms = hdr.api_version >= KV_API_VERSION ? api_delta_ms : NULL;
+    api_table.delta_ms = hdr.api_version >= 3 ? api_delta_ms : NULL;
+    api_table.inset = hdr.api_version >= 4 ? api_inset : NULL;
+    api_table.invalidate = hdr.api_version >= 4 ? api_invalidate : NULL;
+    api_table.set_title = hdr.api_version >= 4 ? api_set_title : NULL;
+    api_table.set_cursor = hdr.api_version >= 4 ? api_set_cursor : NULL;
     app_delta_time_ms = 0;
     app_tick_started = 0;
 
