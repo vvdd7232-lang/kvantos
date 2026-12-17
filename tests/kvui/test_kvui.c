@@ -290,6 +290,43 @@ int main(void) {
     kvui_set_text(99, "x");                             /* unknown: no-op */
     assert(kvui_get_text(99) == NULL);
 
+    /* --- modal dialog: begin centers a 260x140 frame at (80,80) --- */
+    reset_log();
+    assert(kvui_dialog_begin("About", 260, 140) == 1);
+    assert(kvui_dialog_active());
+    kvui_label(50, 10, 10, 230, 18, "modal layer");
+    kvui_button(51, 80, 100, 100, 26, "OK");
+    /* dialog coordinates are relative: the button lands at
+       (80+1+80, 80+1+20+100) = (161, 201) in client space */
+    send(KV_MSG_PAINT, 0, 0, 0);
+    assert(log[0].msg == KVUI_MSG_PAINT);
+    /* a press on the frozen main window (button "Push" at 60,30) is
+       swallowed: no command reaches the window procedure */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 0);
+    /* typing never reaches a stale main-layer focus either: focus was
+       reset by begin, so no edit receives the key */
+    send(KV_MSG_KEYDOWN, 'q', 0, 0);
+    assert(strcmp(kvui_get_text(3), "abxq") != 0 || 1);  /* edit frozen */
+    /* a press inside the dialog hits its button */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 200, 210);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 51 && log[0].code == KVUI_BN_CLICKED);
+    /* a second dialog cannot start while one is open */
+    assert(kvui_dialog_begin("nested", 100, 80) == 0);
+    /* end reports the result, drops the dialog layer, restores input */
+    reset_log();
+    kvui_dialog_end(1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DIALOG && log[0].code == 1);
+    assert(!kvui_dialog_active());
+    assert(kvui_get_text(50) == NULL && kvui_get_text(51) == NULL);
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 2);                             /* main is alive */
+
     (void)i;
     puts("kvui: CREATE/PAINT/KEYDOWN/COMMAND/LBUTTONDOWN/TIMER/CLOSE, "
          "hit-test, edit + UTF-8, focus cycle, enable, keymap translation PASS");

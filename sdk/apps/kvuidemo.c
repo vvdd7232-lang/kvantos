@@ -13,7 +13,11 @@ enum {
     ID_BTN_SAY,
     ID_CK_UPPER,
     ID_L_KEY,
-    ID_L_HINT
+    ID_L_HINT,
+    ID_BTN_ABOUT,
+    ID_D_TEXT1 = 51,            /* modal dialog controls */
+    ID_D_TEXT2,
+    ID_D_OK
 };
 
 static const kv_api_t *sys;
@@ -67,6 +71,8 @@ static int wndproc(const kvui_msg_t *m) {
         kvui_label(ID_L_HINT, 10, 224, 400, 18,
                    KV_T(sys, "Tab switches fields, Enter says hello",
                             "Tab переключает поля, Enter здоровается"));
+        kvui_button(ID_BTN_ABOUT, 290, 164, 110, 22,
+                    KV_T(sys, "About", "О программе"));
         return 0;
 
     case KVUI_MSG_PAINT:
@@ -90,6 +96,24 @@ static int wndproc(const kvui_msg_t *m) {
                 sys->invalidate(0, 0, sys->width(), sys->height());
             return 0;
         }
+        if (m->id == ID_BTN_ABOUT && m->code == KVUI_BN_CLICKED) {
+            /* Win32 DialogBox analog: everything below belongs to the
+               modal layer until kvui_dialog_end() */
+            if (kvui_dialog_begin(KV_T(sys, "About", "О программе"),
+                                  260, 140)) {
+                kvui_label(ID_D_TEXT1, 12, 12, 230, 18,
+                           "KvantOS kvui - modal dialog");
+                kvui_label(ID_D_TEXT2, 12, 34, 230, 18,
+                           KV_T(sys, "The main window is frozen.",
+                                "Главное окно заморожено."));
+                kvui_button(ID_D_OK, 80, 100, 100, 26, "OK");
+            }
+            return 0;
+        }
+        if (m->id == ID_D_OK && m->code == KVUI_BN_CLICKED) {
+            kvui_dialog_end(0);
+            return 0;
+        }
         if ((m->id == ID_BTN_SAY && m->code == KVUI_BN_CLICKED) ||
             (m->id == ID_ED_NAME && m->code == KVUI_EN_ENTER)) {
             say();
@@ -108,6 +132,12 @@ static int wndproc(const kvui_msg_t *m) {
             busy_until = 0;
             if (sys->set_cursor) sys->set_cursor(KV_CURSOR_ARROW);
         }
+        return 0;
+
+    case KVUI_MSG_DIALOG:
+        sys->format(buf, sizeof(buf), KV_T(sys, "Dialog closed: %d",
+                                            "Диалог закрыт: %d"), m->code);
+        kvui_api()->status(buf);
         return 0;
 
     case KVUI_MSG_KEYDOWN:
