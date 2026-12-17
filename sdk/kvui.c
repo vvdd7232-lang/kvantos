@@ -1,0 +1,387 @@
+/* kvui - the control layer of include/kvui.h.
+   One file, no malloc: a fixed table of controls, hit-testing and
+   editing on top of the plain kv_app_t callbacks. The window
+   procedure sees every event first; kvui's default behaviour only
+   runs when the procedure declines it (KEYDOWN: return != 0 eats). */
+#include "kvui.h"
+
+#define KVUI_MAX_CTRLS 32
+#define KVUI_TEXT_MAX  128   /* bytes incl. the terminating zero */
+#define KVUI_EDIT_PAD  4     /* text inset on both sides of an edit */
+
+enum { KVUI_NONE = 0, KVUI_LABEL, KVUI_BUTTON, KVUI_EDIT, KVUI_CHECKBOX };
+
+typedef struct {
+    int     kind;
+    int     id;              /* application's id, unique, never 0 */
+    kv_i32  x, y, w, h;
+    int     enabled;
+    int     checked;         /* KVUI_CHECKBOX                      */
+    int     caret;           /* KVUI_EDIT: byte offset in text     */
+    char    text[KVUI_TEXT_MAX];
+} kvui_ctrl_t;
+
+static struct {
+    const kv_api_t   *api;
+    kvui_wndproc_t    wndproc;
+    kvui_ctrl_t       c[KVUI_MAX_CTRLS];
+    int               n;
+    int               focus;   /* index of the focused edit, -1 = none */
+    kv_app_t          app;
+    kv_u32 col_face, col_face_dis, col_border, col_border_dis;
+    kv_u32 col_text, col_text_dis, col_edit_bg, col_accent;
+} g;
+
+/* ---------- small helpers (no libc: everything goes through api) ---------- */
+
+static int kvui_send(int msg, int id, int code, int key, int x, int y) {
+    kvui_msg_t m;
+    m.msg = msg; m.id = id; m.code = code; m.key = key;
+    m.x = x; m.y = y; m.wparam = 0; m.lparam = 0;
+    return g.wndproc ? g.wndproc(&m) : 0;
+}
+
+static int find(int id) {
+    int i;
+    if (id == 0) return -1;
+    for (i = 0; i < g.n; i++)
+        if (g.c[i].id == id) return i;
+    return -1;
+}
+
+static void copy_text(char *d, const char *s) {
+    if (!s) { d[0] = 0; return; }
+    g.api->str_copy(d, s, KVUI_TEXT_MAX);
+    d[KVUI_TEXT_MAX - 1] = 0;   /* str_copy is strncpy: never trust it */
+}
+
+/* UTF-8 walking: the caret must not stop inside a character. */
+static int u8_len(unsigned char b) {
+    if (b < 0x80) return 1;
+    if ((b & 0xE0) == 0xC0) return 2;
+    if ((b & 0xF0) == 0xE0) return 3;
+    if ((b & 0xF8) == 0xF0) return 4;
+    return 1;                   /* stray continuation byte: step one */
+}
+static int u8_prev(const char *s, int i) {
+    if (i <= 0) return 0;
+    i--;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+    return i;
+}
+static int u8_next(const char *s, int i) {
+    int len = (int)g.api->str_len(s);
+    if (i >= len) return len;
+    return i + u8_len((unsigned char)s[i]);
+}
+/* byte offset of character index ci (clamped) */
+static int byte_of_char(const char *s, int ci) {
+    int b = 0, k = 0;
+    while (k < ci && s[b]) { b = u8_next(s, b); k++; }
+    return b;
+}
+/* number of characters before byte offset b */
+static int char_of_byte(const char *s, int b) {
+    int i = 0, k = 0;
+    while (i < b && s[i]) { i = u8_next(s, i); k++; }
+    return k;
+}
+
+/* ---------- editing (only on the focused, enabled edit) ---------- */
+
+static void edit_insert(kvui_ctrl_t *e, char ch) {
+    int len = (int)g.api->str_len(e->text), i;
+    if (len + 1 >= KVUI_TEXT_MAX) return;
+    for (i = len + 1; i > e->caret; i--) e->text[i] = e->text[i - 1];
+    e->text[e->caret++] = ch;
+    kvui_send(KVUI_MSG_COMMAND, e->id, KVUI_EN_CHANGE, 0, 0, 0);
+}
+
+static void edit_backspace(kvui_ctrl_t *e) {
+    int len = (int)g.api->str_len(e->text), from, i;
+    if (e->caret <= 0) return;
+    from = u8_prev(e->text, e->caret);
+    for (i = e->caret; i <= len; i++) e->text[i - (e->caret - from)] = e->text[i];
+    e->caret = from;
+    kvui_send(KVUI_MSG_COMMAND, e->id, KVUI_EN_CHANGE, 0, 0, 0);
+}
+
+static void edit_delete(kvui_ctrl_t *e) {
+    int len = (int)g.api->str_len(e->text), to, i;
+    if (e->caret >= len) return;
+    to = u8_next(e->text, e->caret);
+    for (i = to; i <= len; i++) e->text[i - (to - e->caret)] = e->text[i];
+    kvui_send(KVUI_MSG_COMMAND, e->id, KVUI_EN_CHANGE, 0, 0, 0);
+}
+
+/* Tab: first enabled edit after the focused one, wrapping; with no
+   focus, the first enabled edit. */
+static void cycle_focus(void) {
+    int i, start = g.focus;
+    if (g.n == 0) return;
+    for (i = 0; i < g.n; i++) {
+        int idx = (start + 1 + i) % g.n;
+        if (g.c[idx].kind == KVUI_EDIT && g.c[idx].enabled) {
+            g.focus = idx;
+            return;
+        }
+    }
+}
+
+/* ---------- the kv_app_t handlers ---------- */
+
+static void ui_draw(void) {
+    int i;
+    kvui_send(KVUI_MSG_PAINT, 0, 0, 0, 0, 0);
+    for (i = 0; i < g.n; i++) {
+        kvui_ctrl_t *c = &g.c[i];
+        int focused = (i == g.focus);
+        kv_u32 fg = c->enabled ? g.col_text : g.col_text_dis;
+        if (c->kind == KVUI_LABEL) {
+            g.api->text(c->x, c->y + (c->h - KV_CHAR_H) / 2, c->text,
+                        fg, 0xFFFFFFFFu);
+        } else if (c->kind == KVUI_BUTTON) {
+            int tx, ty, tw;
+            g.api->fill(c->x, c->y, c->w, c->h,
+                        c->enabled ? g.col_face : g.col_face_dis);
+            g.api->rect(c->x, c->y, c->w, c->h,
+                        c->enabled ? g.col_border : g.col_border_dis);
+            tw = g.api->text_width(c->text);
+            tx = c->x + (c->w - tw) / 2;
+            if (tx < c->x + 2) tx = c->x + 2;
+            ty = c->y + (c->h - KV_CHAR_H) / 2;
+            g.api->text(tx, ty, c->text, fg, 0xFFFFFFFFu);
+        } else if (c->kind == KVUI_CHECKBOX) {
+            int bs = 14, bx = c->x, by = c->y + (c->h - bs) / 2;
+            g.api->fill(bx, by, bs, bs, g.col_edit_bg);
+            g.api->rect(bx, by, bs, bs,
+                        c->enabled ? g.col_border : g.col_border_dis);
+            if (c->checked) {
+                g.api->line(bx + 3, by + 7, bx + 6, by + 10, fg);
+                g.api->line(bx + 6, by + 10, bx + 11, by + 4, fg);
+            }
+            g.api->text(bx + bs + 6, c->y + (c->h - KV_CHAR_H) / 2,
+                        c->text, fg, 0xFFFFFFFFu);
+        } else if (c->kind == KVUI_EDIT) {
+            int vis = (c->w - 2 * KVUI_EDIT_PAD) / KV_CHAR_W;
+            int caret_ch = char_of_byte(c->text, c->caret);
+            int start = 0, b, cx, n;
+            char buf[KVUI_TEXT_MAX];
+            if (vis < 1) vis = 1;
+            if (caret_ch >= vis) start = caret_ch - vis + 1;
+            g.api->fill(c->x, c->y, c->w, c->h, g.col_edit_bg);
+            g.api->rect(c->x, c->y, c->w, c->h,
+                        focused ? g.col_accent
+                                : (c->enabled ? g.col_border
+                                              : g.col_border_dis));
+            /* visible slice: characters [start, start+vis) */
+            b = byte_of_char(c->text, start);
+            copy_text(buf, c->text + b);
+            n = char_of_byte(buf, (int)g.api->str_len(buf));
+            if (n > vis) buf[byte_of_char(buf, vis)] = 0;
+            g.api->text(c->x + KVUI_EDIT_PAD,
+                        c->y + (c->h - KV_CHAR_H) / 2, buf, fg, 0xFFFFFFFFu);
+            if (focused && c->enabled) {
+                cx = c->x + KVUI_EDIT_PAD + (caret_ch - start) * KV_CHAR_W;
+                g.api->fill(cx, c->y + 2, 1, c->h - 4, g.col_accent);
+            }
+        }
+    }
+}
+
+static void ui_key(kv_i32 key) {
+    kvui_ctrl_t *e;
+    if (kvui_send(KVUI_MSG_KEYDOWN, 0, 0, (int)key, 0, 0)) return;
+    if (key == KV_KEY_TAB) { cycle_focus(); return; }
+    if (g.focus < 0) return;
+    e = &g.c[g.focus];
+    if (e->kind != KVUI_EDIT || !e->enabled) return;
+    if (key >= 32 && key < 127) { edit_insert(e, (char)key); return; }
+    switch (key) {
+    case KV_KEY_BKSP:  edit_backspace(e); break;
+    case KV_KEY_DEL:   edit_delete(e);    break;
+    case KV_KEY_LEFT:  e->caret = u8_prev(e->text, e->caret); break;
+    case KV_KEY_RIGHT: e->caret = u8_next(e->text, e->caret); break;
+    case KV_KEY_HOME:  e->caret = 0; break;
+    case KV_KEY_END:   e->caret = (int)g.api->str_len(e->text); break;
+    case KV_KEY_ENTER: kvui_send(KVUI_MSG_COMMAND, e->id, KVUI_EN_ENTER,
+                                 0, 0, 0);
+                       break;
+    default: break;
+    }
+}
+
+static void ui_click(kv_i32 x, kv_i32 y, kv_i32 button) {
+    int i;
+    if (button != 1) return;               /* only the left button exists */
+    for (i = g.n - 1; i >= 0; i--) {       /* topmost control first       */
+        kvui_ctrl_t *c = &g.c[i];
+        if (x < c->x || y < c->y || x >= c->x + c->w || y >= c->y + c->h)
+            continue;
+        if (c->kind == KVUI_LABEL) continue;   /* labels are transparent */
+        if (!c->enabled) return;               /* disabled: inert swallow */
+        if (c->kind == KVUI_BUTTON) {
+            kvui_send(KVUI_MSG_COMMAND, c->id, KVUI_BN_CLICKED, 0,
+                      (int)x, (int)y);
+            return;
+        }
+        if (c->kind == KVUI_CHECKBOX) {
+            c->checked = !c->checked;
+            kvui_send(KVUI_MSG_COMMAND, c->id, KVUI_BN_CLICKED, 0,
+                      (int)x, (int)y);
+            return;
+        }
+        if (c->kind == KVUI_EDIT) {
+            int ch = (int)(x - c->x - KVUI_EDIT_PAD) / KV_CHAR_W;
+            if (ch < 0) ch = 0;
+            g.focus = i;
+            c->caret = byte_of_char(c->text, ch);
+            return;
+        }
+    }
+    kvui_send(KVUI_MSG_LBUTTONDOWN, 0, 0, 0, (int)x, (int)y);
+}
+
+static void ui_tick(void) {
+    kvui_msg_t m;
+    m.msg = KVUI_MSG_TIMER; m.id = 0; m.code = 0; m.key = 0;
+    m.x = 0; m.y = 0;
+    m.wparam = (int)(g.api->delta_ms ? g.api->delta_ms() : 0);
+    m.lparam = 0;
+    if (g.wndproc) g.wndproc(&m);
+}
+
+static void ui_close(void) {
+    kvui_send(KVUI_MSG_CLOSE, 0, 0, 0, 0, 0);
+}
+
+/* ---------- controls ---------- */
+
+static kvui_ctrl_t *add(int kind, int id, kv_i32 x, kv_i32 y,
+                        kv_i32 w, kv_i32 h, const char *text) {
+    kvui_ctrl_t *c;
+    if (id == 0) {
+        g.api->log("kvui: control id 0 is reserved");
+        return 0;
+    }
+    if (g.n >= KVUI_MAX_CTRLS) {
+        g.api->log("kvui: control table full (32)");
+        return 0;
+    }
+    if (find(id) >= 0) {
+        g.api->log("kvui: duplicate control id");
+        return 0;
+    }
+    c = &g.c[g.n++];
+    c->kind = kind; c->id = id;
+    c->x = x; c->y = y; c->w = w; c->h = h;
+    c->enabled = 1; c->checked = 0; c->caret = 0;
+    copy_text(c->text, text);
+    return c;
+}
+
+void kvui_label(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+                const char *text) {
+    add(KVUI_LABEL, id, x, y, w, h, text);
+}
+
+void kvui_button(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+                 const char *text) {
+    add(KVUI_BUTTON, id, x, y, w, h, text);
+}
+
+void kvui_checkbox(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+                   const char *text, int checked) {
+    kvui_ctrl_t *c = add(KVUI_CHECKBOX, id, x, y, w, h, text);
+    if (c) c->checked = checked ? 1 : 0;
+}
+
+void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+               const char *text) {
+    kvui_ctrl_t *c = add(KVUI_EDIT, id, x, y, w, h, text);
+    if (!c) return;
+    c->caret = (int)g.api->str_len(c->text);   /* caret starts at the end */
+    if (g.focus < 0) g.focus = g.n - 1;        /* first edit takes focus  */
+}
+
+/* ---------- state ---------- */
+
+const char *kvui_get_text(int id) {
+    int i = find(id);
+    return i >= 0 ? g.c[i].text : 0;
+}
+
+void kvui_set_text(int id, const char *text) {
+    int i = find(id);
+    if (i < 0) return;
+    copy_text(g.c[i].text, text);
+    if (g.c[i].kind == KVUI_EDIT) {
+        int len = (int)g.api->str_len(g.c[i].text);
+        if (g.c[i].caret > len) g.c[i].caret = len;
+    }
+}
+
+int kvui_get_check(int id) {
+    int i = find(id);
+    if (i < 0 || g.c[i].kind != KVUI_CHECKBOX) return 0;
+    return g.c[i].checked;
+}
+
+void kvui_set_check(int id, int checked) {
+    int i = find(id);
+    if (i < 0 || g.c[i].kind != KVUI_CHECKBOX) return;
+    g.c[i].checked = checked ? 1 : 0;
+}
+
+void kvui_set_focus(int id) {
+    int i;
+    if (id == 0) { g.focus = -1; return; }
+    i = find(id);
+    if (i >= 0 && g.c[i].kind == KVUI_EDIT && g.c[i].enabled) g.focus = i;
+}
+
+int kvui_focus(void) {
+    return g.focus >= 0 ? g.c[g.focus].id : 0;
+}
+
+void kvui_enable(int id, int enabled) {
+    int i = find(id);
+    if (i < 0) return;
+    g.c[i].enabled = enabled ? 1 : 0;
+    if (!enabled && g.focus == i) g.focus = -1;
+}
+
+const kv_api_t *kvui_api(void) {
+    return g.api;
+}
+
+/* ---------- init ---------- */
+
+kv_app_t *kvui_init(const kv_api_t *api, kvui_wndproc_t wndproc,
+                    const char *title, kv_i32 width, kv_i32 height) {
+    int i;
+    g.api = api;
+    g.wndproc = wndproc;
+    g.n = 0;
+    g.focus = -1;
+    for (i = 0; i < KVUI_MAX_CTRLS; i++) g.c[i].kind = KVUI_NONE;
+    g.col_face       = api->rgb(234, 240, 246);   /* field alt    */
+    g.col_face_dis   = api->rgb(244, 247, 250);   /* window bg    */
+    g.col_border     = api->rgb(165, 182, 199);   /* field border */
+    g.col_border_dis = api->rgb(210, 221, 232);   /* line         */
+    g.col_text       = api->rgb( 34,  48,  65);
+    g.col_text_dis   = api->rgb( 86, 104, 123);
+    g.col_edit_bg    = api->rgb(255, 255, 255);
+    g.col_accent     = api->rgb( 42,  99, 163);   /* default theme accent */
+    g.app.title  = title;
+    g.app.width  = width  > 0 ? width  : 420;
+    g.app.height = height > 0 ? height : 300;
+    g.app.on_open  = 0;          /* CREATE is sent right below, once */
+    g.app.on_draw  = ui_draw;
+    g.app.on_key   = ui_key;
+    g.app.on_click = ui_click;
+    g.app.on_tick  = ui_tick;
+    g.app.on_close = ui_close;
+    kvui_send(KVUI_MSG_CREATE, 0, 0, 0, 0, 0);
+    return &g.app;
+}

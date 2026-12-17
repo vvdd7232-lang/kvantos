@@ -1,0 +1,103 @@
+/* kvuidemo.c - a complete little window built on the kvui layer:
+   a counter button, an edit field with a greeting, a checkbox that
+   changes the greeting, and the code of the last key pressed.
+   KAPP_NAME "KVUI Demo" */
+#include "kvui.h"
+
+enum {
+    ID_L_TITLE = 1,
+    ID_BTN_INC,
+    ID_L_COUNT,
+    ID_L_NAME,
+    ID_ED_NAME,
+    ID_BTN_SAY,
+    ID_CK_UPPER,
+    ID_L_KEY,
+    ID_L_HINT
+};
+
+static const kv_api_t *sys;
+static int clicks;
+
+static void paint_background(void) {
+    kv_i32 w = sys->width();
+    sys->fill(0, 0, w, 30, sys->rgb(236, 241, 246));
+    sys->line(0, 30, w - 1, 30, sys->rgb(210, 221, 232));
+    sys->text(10, 7, KV_T(sys, "kvui demo - controls over kv_api_t",
+                             "демо kvui - контролы поверх kv_api_t"),
+              sys->rgb(34, 48, 65), 0xFFFFFFFFu);
+}
+
+static void say(void) {
+    const char *name = kvui_get_text(ID_ED_NAME);
+    char upper[96];
+    char out[96];
+    if (!name) name = "";
+    if (kvui_get_check(ID_CK_UPPER)) {
+        int i;
+        sys->mem_copy(upper, name, sizeof(upper));
+        upper[sizeof(upper) - 1] = 0;
+        for (i = 0; upper[i]; i++)
+            if (upper[i] >= 'a' && upper[i] <= 'z') upper[i] = (char)(upper[i] - 32);
+        name = upper;
+    }
+    sys->format(out, sizeof(out), KV_T(sys, "Hello, %s!", "Привет, %s!"), name);
+    kvui_api()->status(out);
+}
+
+static int wndproc(const kvui_msg_t *m) {
+    char buf[64];
+    switch (m->msg) {
+    case KVUI_MSG_CREATE:
+        kvui_label(ID_L_TITLE, 10, 38, 400, 18,
+                   KV_T(sys, "A window with a button, an edit and a checkbox",
+                            "Окно с кнопкой, полем ввода и флажком"));
+        kvui_button(ID_BTN_INC, 10, 62, 130, 28,
+                    KV_T(sys, "Click me", "Нажми меня"));
+        kvui_label(ID_L_COUNT, 152, 68, 250, 20, "Clicks: 0");
+        kvui_label(ID_L_NAME, 10, 104, 100, 18,
+                   KV_T(sys, "Name:", "Имя:"));
+        kvui_edit(ID_ED_NAME, 10, 126, 260, 26, "world");
+        kvui_button(ID_BTN_SAY, 282, 126, 120, 26,
+                    KV_T(sys, "Say", "Сказать"));
+        kvui_checkbox(ID_CK_UPPER, 10, 164, 260, 22,
+                      KV_T(sys, "UPPERCASE", "ПРОПИСНЫЕ"), 0);
+        kvui_label(ID_L_KEY, 10, 200, 400, 18, "Key: -");
+        kvui_label(ID_L_HINT, 10, 224, 400, 18,
+                   KV_T(sys, "Tab switches fields, Enter says hello",
+                            "Tab переключает поля, Enter здоровается"));
+        return 0;
+
+    case KVUI_MSG_PAINT:
+        paint_background();
+        return 0;
+
+    case KVUI_MSG_COMMAND:
+        if (m->id == ID_BTN_INC && m->code == KVUI_BN_CLICKED) {
+            clicks++;
+            sys->format(buf, sizeof(buf), "Clicks: %d", clicks);
+            kvui_set_text(ID_L_COUNT, buf);
+            kvui_api()->status(buf);
+            return 0;
+        }
+        if ((m->id == ID_BTN_SAY && m->code == KVUI_BN_CLICKED) ||
+            (m->id == ID_ED_NAME && m->code == KVUI_EN_ENTER)) {
+            say();
+            return 0;
+        }
+        return 0;
+
+    case KVUI_MSG_KEYDOWN:
+        sys->format(buf, sizeof(buf), "Key: 0x%x", m->key);
+        kvui_set_text(ID_L_KEY, buf);
+        return 0;   /* not consumed: kvui still edits the focused field */
+
+    default:
+        return 0;
+    }
+}
+
+kv_app_t *kapp_main(const kv_api_t *api) {
+    sys = api;
+    return kvui_init(api, wndproc, "KVUI Demo", 420, 300);
+}

@@ -31,6 +31,8 @@ jobs:
         run: make -C tests/mcc CC=gcc-12 editors ramfs input storage vfs procfs filemgr ahci ohci ehci uhci hub fat-meta
       - name: GUI palette, layout and native raster snapshots (ASan/UBSan)
         run: make -C tests/gui CC=gcc-12 check
+      - name: kvui control layer host tests (ASan/UBSan)
+        run: make -C tests/kvui CC=gcc-12 check
       - uses: actions/upload-artifact@v4
         with:
           name: gui-host-visuals

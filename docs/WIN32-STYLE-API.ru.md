@@ -1,0 +1,170 @@
+# Windows-подобный API для KvantOS — адаптация схем Windows XP
+
+*Статус: план. Работа ведётся по волнам, каждая закрывается кодом и тестами
+(правила ROADMAP: без обещаний, без автоматической публикации).*
+
+В KvantOS нет своего API в стиле Windows: приложение получает таблицу
+`kv_api_t` с immediate-mode рисованием (`on_draw`/`on_click`) и само
+содержит состояние интерфейса. Ниже — три классические схемы архитектуры
+Windows XP, адаптированные под слои KvantOS, и план построения похожего
+API. Схемы лежат в `docs/diagrams/`.
+
+---
+
+## Схема 1. Путь вызова: от щелчка до ядра
+
+Windows XP: `kernel32!CreateFile` → `ntdll!NtCreateFile` → Syscall →
+SSDT → `nt!NtCreateFile` → NTOSKRNL.exe.
+
+KvantOS ([win32-analog-1-callpath.svg](diagrams/win32-analog-1-callpath.svg)):
+
+```
+   User space                                   User space
+┌──────────────────────────────────────┐   ┌──────────────────────────┐
+│ Двойной щелчок по файлу              │   │ kapp_guard / serial-лог  │
+│        ↓                            │◄─►│ (аналог EDR-анализатора) │
+│ readme.txt                           │   └──────────────────────────┘
+│        ↓                            │
+│ kvui!kv_file_read()                 │   ← аналог kernel32!CreateFile
+│        ↓                            │
+│ kapp.c: api_table → vfs_open()      │   ← аналог ntdll!NtCreateFile
+└────────────────┬────────────────────┘
+   Kernel space  │  Syscall: int 0x80 (ring3) / call (ring0)
+                 ↓
+┌──────────────────────────────────────┐
+│ Таблица вызовов (аналог SSDT)        │   isr128 → ks_dispatch,
+│                                     │   kapp-сервисы
+└────────────────┬────────────────────┘
+                 ↓
+      vfs_open() / kvfs_read()        ← аналог nt!NtCreateFile
+                 ↓
+      Ядро KvantOS (аналог NTOSKRNL)
+```
+
+**Ключевое отличие:** у Windows два тонких слоя (kernel32 и ntdll) до
+syscall. У KvantOS сегодня один слой — `kv_api_t` в ядре; syscall-гейт
+(`int 0x80`, `kernel/idt.c:120`) уже есть, но используется в основном
+изолированными приложениями ring3 (ABI4). План делает эти слои явными.
+
+## Схема 2. Стек приложений: DLL и серверы
+
+Windows XP: GUI/Console/Native App → User32/Gdi32 и Kernel32 →
+Win32u/NtDll → граница режимов → Win32k.sys и ntoskrnl.
+
+KvantOS ([win32-analog-2-layers.svg](diagrams/win32-analog-2-layers.svg)):
+
+| Windows XP | KvantOS сейчас | KvantOS по плану |
+|---|---|---|
+| GUI App | `.kapp` с `kv_app_t` (on_draw…) | то же + слой kvui |
+| Console App | команды kvsh | kvsh + kvcrt-функции |
+| Native App | ring3 ABI4 (boxes/pixels) | то же, через ks-заглушки |
+| **User32/Gdi32.dll** | **нет** (приложение рисует само) | **kvui** — окна, сообщения, контролы |
+| **Kernel32/Advapi32.dll** | частично: файлы/время/строки в `kv_api_t` | **kvcrt** — обёртки над kv_api_t |
+| Win32u.dll | `kv_api_t` (таблица в ядре) | kv_api_t + syscall-стабы |
+| NtDll.dll | ks-заглушки `int 0x80` (ring3) | расширенные ks-заглушки |
+| Win32k.sys | `kernel/gui.c` (композитор, hit-test) | gui.c + поддержка сообщений окон |
+| ntoskrnl Executive | VFS, sched, PMM, драйверы | без изменений на первых волнах |
+
+## Схема 3. Полный стек
+
+Windows XP: подсистемы/процессы → NTDLL.DLL → System Service Dispatcher →
+вызываемые из ядра интерфейсы (I/O Mgr, Virtual Memory, Process & Threads,
+Object Mgr…) → Kernel → HAL → железо.
+
+KvantOS ([win32-analog-3-stack.svg](diagrams/win32-analog-3-stack.svg)):
+
+| Слой Windows XP | Аналог в KvantOS |
+|---|---|
+| Системные процессы/сервисы | kvsh, panel, filemgr, settings, procfs, WAL |
+| Приложения | 11 GUI-приложений, Workshop, ring3 ABI4 |
+| Подсистемы окружения | i18n EN/RU, C-мастерская (mcc), USB-импорт |
+| NTDLL.DLL | `kv_api_t` + ks-заглушки `int 0x80` |
+| System Service Dispatcher | `isr128` → `ks_dispatch` / `kapp_dispatch` |
+| I/O Mgr + File Systems | `vfs.c`, `kvfs`, `fat`, `ntfs`, `ramfs`, `procfs` |
+| USER/GDI + Graphics drivers | `gui.c`, `fb.c`, dirty rectangles, VBE/Bochs/SVGA |
+| Process & Threads | `sched.c`, irq-guard, kapp guard, `ku_space` |
+| Virtual Memory | `pmm.c`, `paging.c`, `heap.c`, кольцо CPL3 |
+| Object Mgr (частично) | `charset`, `i18n`, `textedit`, `rtc`/`timer` |
+| Kernel | GDT, IDT, PIC, PIT, syscall gate, panic |
+| HAL | порты I/O, MMIO, DMA-пути (без отдельного файла) |
+| Hardware | x86: BIOS/i386 + UEFI/x86-64 |
+
+---
+
+## План: строим «свою Windows API» по тихоньку
+
+Принципы (из ROADMAP): BIOS/i386 и UEFI/x86-64 на каждом шаге; новая
+возможность = host-тесты и/или QEMU-проверка; успех в QEMU не выдаём за
+проверку железа; релиз — отдельное действие после проверок.
+
+### Волна 0 — каркас API ✅ сделано
+
+Реализация по факту (план ниже уточнён под то, что сделано):
+
+- Заголовок `include/kvui.h` — пользовательский API в стиле Win32
+  поверх существующего `kv_api_t`; ядро почти не трогаем:
+  - `kvui_init(api, wndproc, title, w, h)` возвращает готовый
+    `kv_app_t*` (окно по-прежнему описывается им — отдельных
+    `kvui_create_window/show/destroy` не понадобилось: у нас одно
+    окно на приложение, это и есть `kv_app_t`);
+  - типичные контролы с состоянием внутри слоя: `kvui_button`,
+    `kvui_label`, `kvui_edit`, `kvui_checkbox` (+ `kvui_enable`,
+    `kvui_set_focus`, геттеры/сеттеры текста и флажка);
+  - событийная модель — оконная процедура `kvui_wndproc_t`
+    получает сообщения `KVUI_MSG_*` (CREATE, PAINT, KEYDOWN,
+    COMMAND, LBUTTONDOWN, CLOSE, TIMER — аналоги WM_*), а не
+    очередь `kvui_get_message()`: callbacks ядра и есть цикл.
+- Реализация — один файл `sdk/kvui.c` (статическая библиотека не
+  понадобилась), линкуется в `.kapp` через правило `KVUI_APPS`
+  в `sdk/Makefile`.
+- Демо `sdk/apps/kvuidemo.c`: кнопка-счётчик, поле ввода + кнопка
+  «Say» (Enter → `KVUI_EN_ENTER`), флажок UPPER CASE, вывод кода
+  последней клавиши, статусная строка.
+- Фикс бага клавиш: `kapp_key()` применяет `KV_KEY_FROM_RAW()`
+  (kvapp.h) — keymap `0x81..0x9F` → ABI `0x100..0x11E`; добавлены
+  `KV_KEY_HOME/END/PGUP/PGDN/DEL/INS`, `KV_KEY_F1..F10`.
+- Тесты: `tests/kvui` — host-тест сообщений, hit-test, редактирования
+  с UTF-8, циклического фокуса и трансляции ключей против реального
+  `keymap.h` (ASan/UBSan); строка в CI после tests/gui.
+- Счётчики boot-тестов 11 → 12 приложений (`gui-smoke.py`,
+  `check-images.py`).
+
+Что осталось от исходного плана и не понадобилось: отдельные
+`kvui_create_window/show/destroy`, очередь `kvui_translate()`/
+`kvui_get_message()`, каталог `sdk/kvui/*.c` — см. выше.
+
+### Волна 1 — расширение kv_api_t (ABI 4)
+
+- Новые поля в конце таблицы (обратная совместимость ABI2/3 сохраняется,
+  как уже делалось с `delta_ms`):
+  - `inset()` — прямоугольник клиентской области с учётом рамок;
+  - `invalidate(x,y,w,h)` — запрос перерисовки области (dirty-rect из
+    приложения);
+  - `set_title()`, `set_cursor()`.
+- Решение по shared surface 420×300: либо resize-handshake, либо
+  честное «поверхность растягивается» — отдельный milestone (M7).
+
+### Волна 2 — сообщения от ядра (оконный сервер)
+
+- `gui.c` шлёт приложению события как сообщения (переименование
+  on_* → очередь), поддержка нескольких окон на приложение,
+  модальные диалоги (аналог DialogBox).
+- Это самая крупная волна; требует QEMU-матрицу на обеих архитектурах.
+
+### Волна 3 — расширенный kvcrt
+
+- Строки (`kv_strstr`, `kv_snprintf` с %f?), файлы высокого уровня
+  (`kv_fopen`-подобный), таймеры (`kv_set_timer` — аналог SetTimer),
+  диалоги выбора файла поверх filemgr.
+
+### Что НЕ делаем
+
+- Win32-совместимость на уровне бинарников (PE, импорт из kernel32) —
+  несовместимо с freestanding-моделью `.kapp`;
+- динамические DLL — модули ядра не реализованы (см. 3.5.2 release notes);
+- изменение политики записи FAT/WAL и изоляции ABI4 — не трогаем.
+
+---
+
+*Английская версия схем: заголовки на диаграммах частично на русском —
+это рабочие диаграммы плана, не release-материалы.*

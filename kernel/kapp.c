@@ -661,6 +661,10 @@ void kapp_tick(i32 x, i32 y, i32 w, i32 h) {
 }
 
 void kapp_key(int key, i32 x, i32 y, i32 w, i32 h) {
+    /* The keymap delivers special keys as byte codes 0x81..0x9F; the
+       KvApp ABI promises values above 255 (kvapp.h). Translate once,
+       up front, so both the ring0 and the isolated path see ABI keys. */
+    key = KV_KEY_FROM_RAW(key);
     if(isolated) {isolated_pump(KS_EVENT_KEY,x,y,w,h,0,0,key,0);return;}
     if (!enter(x, y, w, h)) return;
     if (app->on_key) app->on_key(key);

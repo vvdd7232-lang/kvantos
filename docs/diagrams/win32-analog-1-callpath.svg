@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="680" viewBox="0 0 920 680" font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
+  <!-- KvantOS analog of the Windows XP file-call path (kernel32 -> ntdll -> SSDT -> nt) -->
+  <rect x="0" y="0" width="920" height="410" fill="#f7f3df"/>
+  <rect x="0" y="410" width="920" height="270" fill="#f6dede"/>
+  <text x="18" y="32" font-size="18" font-weight="bold" fill="#222">User space</text>
+  <text x="18" y="445" font-size="18" font-weight="bold" fill="#222">Kernel space</text>
+
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#333"/>
+    </marker>
+    <marker id="arrL" markerWidth="10" markerHeight="8" refX="1" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M10,0 L0,4 L10,8 Z" fill="#333"/>
+    </marker>
+  </defs>
+
+  <!-- 1: double click -->
+  <rect x="70" y="62" width="420" height="54" rx="6" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="280" y="85" font-size="14" text-anchor="middle" fill="#111">Двойной щелчок по файлу</text>
+  <text x="280" y="104" font-size="13" text-anchor="middle" fill="#444">(«Файлы», Program Manager, рабочий стол)</text>
+
+  <line x1="280" y1="116" x2="280" y2="146" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- 2: file icon -->
+  <rect x="200" y="148" width="160" height="44" rx="4" fill="#fdfdfd" stroke="#333" stroke-width="1.5"/>
+  <text x="280" y="175" font-size="14" text-anchor="middle" fill="#111">readme.txt</text>
+
+  <line x1="280" y1="192" x2="280" y2="220" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- 3: app-facing API (kernel32 analog) -->
+  <rect x="70" y="222" width="420" height="54" rx="6" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="280" y="245" font-size="14" text-anchor="middle" fill="#111">kvui!kv_file_read()  —  аналог kernel32!CreateFile</text>
+  <text x="280" y="264" font-size="12.5" text-anchor="middle" fill="#666">SDK-обёртка над kv_api_t (файлы, строки, время)</text>
+
+  <line x1="280" y1="276" x2="280" y2="300" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- 4: kernel entry table (ntdll analog) -->
+  <rect x="60" y="302" width="440" height="54" rx="6" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="280" y="325" font-size="14" text-anchor="middle" fill="#111">kapp.c: api_table → vfs_open()  —  аналог ntdll!NtCreateFile</text>
+  <text x="280" y="344" font-size="12.5" text-anchor="middle" fill="#666">ring0 ABI2/3: прямой вызов · ring3 ABI4: стаб int 0x80</text>
+
+  <!-- side box: guard/EDR analog -->
+  <rect x="555" y="300" width="335" height="64" rx="6" fill="#eef4fb" stroke="#333" stroke-width="1.5"/>
+  <text x="722" y="326" font-size="13.5" text-anchor="middle" fill="#111">kapp_guard / serial-лог (COM1)</text>
+  <text x="722" y="346" font-size="12.5" text-anchor="middle" fill="#444">аналог EDR-анализатора вызовов</text>
+  <line x1="500" y1="329" x2="555" y2="329" stroke="#333" stroke-width="1.6" marker-start="url(#arrL)" marker-end="url(#arr)"/>
+
+  <line x1="280" y1="356" x2="280" y2="352" stroke="#333" stroke-width="2"/>
+  <line x1="280" y1="352" x2="280" y2="350" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- syscall diamond on the boundary -->
+  <polygon points="280,352 400,410 280,468 160,410" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="280" y="404" font-size="15" font-weight="bold" text-anchor="middle" fill="#111">Syscall / вызов</text>
+  <text x="280" y="424" font-size="12" text-anchor="middle" fill="#444">int 0x80 (ring3) / call (ring0)</text>
+
+  <!-- dispatch table (SSDT analog) -->
+  <rect x="490" y="445" width="395" height="115" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="687" y="468" font-size="13.5" text-anchor="middle" fill="#111" font-weight="bold">Таблица вызовов (аналог SSDT)</text>
+  <line x1="490" y1="478" x2="885" y2="478" stroke="#333"/>
+  <text x="505" y="499" font-size="12.5" fill="#333">0x00 → exit · 0x01 → yield · 0x02 → service</text>
+  <line x1="490" y1="510" x2="885" y2="510" stroke="#888"/>
+  <text x="505" y="531" font-size="12.5" fill="#333">int 0x80 (isr128) → ks_dispatch, kapp-сервисы</text>
+  <line x1="490" y1="541" x2="885" y2="541" stroke="#888"/>
+  <text x="505" y="555" font-size="12.5" fill="#333">исключение #PF → kapp_recover / fault-код</text>
+
+  <polyline points="400,410 448,410 448,480 490,480" fill="none" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- vfs handler (nt!NtCreateFile analog) -->
+  <rect x="140" y="462" width="300" height="64" rx="6" fill="#fff" stroke="#333" stroke-width="1.5"/>
+  <text x="290" y="488" font-size="14" text-anchor="middle" fill="#111">vfs_open() / kvfs_read()</text>
+  <text x="290" y="508" font-size="12.5" text-anchor="middle" fill="#444">аналог nt!NtCreateFile</text>
+  <line x1="490" y1="494" x2="444" y2="494" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- gears: kernel -->
+  <g stroke="#555" stroke-width="3" fill="#f0f0f0">
+    <circle cx="62" cy="487" r="26"/>
+    <circle cx="62" cy="487" r="11" fill="#fff"/>
+    <circle cx="104" cy="522" r="16"/>
+    <circle cx="104" cy="522" r="6" fill="#fff"/>
+  </g>
+  <g stroke="#555" stroke-width="5">
+    <line x1="62" y1="453" x2="62" y2="461"/><line x1="62" y1="513" x2="62" y2="521"/>
+    <line x1="28" y1="487" x2="36" y2="487"/><line x1="88" y1="487" x2="96" y2="487"/>
+    <line x1="38" y1="463" x2="44" y2="469"/><line x1="80" y1="505" x2="86" y2="511"/>
+    <line x1="86" y1="463" x2="80" y2="469"/><line x1="44" y1="505" x2="38" y2="511"/>
+  </g>
+  <text x="80" y="568" font-size="14" font-weight="bold" text-anchor="middle" fill="#111">Ядро KvantOS</text>
+  <text x="80" y="588" font-size="12.5" text-anchor="middle" fill="#444">kvant.bin / kvant64.bin</text>
+  <text x="80" y="606" font-size="12" text-anchor="middle" fill="#666">(аналог NTOSKRNL.exe)</text>
+
+  <line x1="140" y1="494" x2="112" y2="494" stroke="#333" stroke-width="2" marker-end="url(#arr)"/>
+
+  <text x="140" y="638" font-size="12.5" fill="#666" font-style="italic">Все слои написаны с нуля: libc нет, вызовы идут через</text>
+  <text x="140" y="656" font-size="12.5" fill="#666" font-style="italic">таблицу kv_api_t / int 0x80. Схема адаптирована под KvantOS</text>
+  <text x="140" y="674" font-size="12.5" fill="#666" font-style="italic">по схеме вызова Windows XP (kernel32 → ntdll → SSDT → nt).</text>
+</svg>

@@ -108,7 +108,7 @@ def run(arch):
         table = mem('files', 32 * stride)
         expected = {p.name.encode() for p in Path('release/apps').glob('*.kapp')}
         actual = {table[i * stride:i * stride + 24].split(b'\0')[0] for i in range(32)}
-        assert len(expected) == 11 and expected.issubset(actual), actual
+        assert len(expected) == 12 and expected.issubset(actual), actual
         # A framebuffer page-table allocation must not recycle a boot module
         # before RAMFS has copied it. File names alone cannot detect this.
         apps = Path('release/apps64' if firmware else 'release/apps')
@@ -163,7 +163,7 @@ def run(arch):
         assert num('running') == 0
         assert 'Back in the kvsh text console.' in log.read_text(errors='replace')
         assert 'KERNEL PANIC' not in log.read_text(errors='replace')
-        print(f'{arch}: 11 apps + 1024x768 GUI + native Maze 3D/input + timer + shell return PASS')
+        print(f'{arch}: 12 apps + 1024x768 GUI + native Maze 3D/input + timer + shell return PASS')
     finally:
         if sock:
             sock.close()

@@ -344,9 +344,18 @@ PIT работает на 500 Гц, поэтому тик сейчас раве�
 | `KV_KEY_DOWN` | Стрелка вниз |
 | `KV_KEY_LEFT` | Стрелка влево |
 | `KV_KEY_RIGHT` | Стрелка вправо |
+| `KV_KEY_HOME` / `KV_KEY_END` | Home / End |
+| `KV_KEY_PGUP` / `KV_KEY_PGDN` | Page Up / Page Down |
+| `KV_KEY_DEL` / `KV_KEY_INS` | Delete / Insert |
+| `KV_KEY_F1` … `KV_KEY_F10` | F1…F10 |
 | `KV_KEY_ENTER` | Enter (это `'\n'`) |
 | `KV_KEY_BKSP` | Backspace (это 8) |
 | `KV_KEY_TAB` | Tab (это 9) |
+
+Внутри ядро нумерует специальные клавиши `0x81..0x9F`; `kapp_key()`
+переводит их через `KV_KEY_FROM_RAW()` (kvapp.h) ещё до доставки,
+поэтому приложение видит только константы из таблицы. Макрос
+идемпотентен и пропускает ASCII/Ctrl-коды без изменений.
 
 **Esc до приложения не доходит** — эта клавиша закрывает окно.
 Так из зависшей программы всегда можно выйти.
