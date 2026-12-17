@@ -334,9 +334,18 @@ The `on_key(kv_i32 key)` handler receives:
 | `KV_KEY_DOWN` | Arrow down |
 | `KV_KEY_LEFT` | Arrow left |
 | `KV_KEY_RIGHT` | Arrow right |
+| `KV_KEY_HOME` / `KV_KEY_END` | Home / End |
+| `KV_KEY_PGUP` / `KV_KEY_PGDN` | Page Up / Page Down |
+| `KV_KEY_DEL` / `KV_KEY_INS` | Delete / Insert |
+| `KV_KEY_F1` … `KV_KEY_F10` | F1…F10 |
 | `KV_KEY_ENTER` | Enter (this is `'\n'`) |
 | `KV_KEY_BKSP` | Backspace (this is 8) |
 | `KV_KEY_TAB` | Tab (this is 9) |
+
+The kernel keymap numbers the special keys `0x81..0x9F` internally;
+`kapp_key()` translates them with `KV_KEY_FROM_RAW()` (kvapp.h) before
+delivery, so the application only ever sees the constants above.
+`KV_KEY_FROM_RAW()` is idempotent and passes ASCII/Ctrl codes through.
 
 **Esc never reaches the application** — that key closes the window, so you can
 always escape from a frozen program.

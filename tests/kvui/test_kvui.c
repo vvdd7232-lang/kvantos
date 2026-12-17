@@ -1,0 +1,271 @@
+/* Host tests for the kvui control layer: message order, hit-testing,
+   edit behaviour, focus cycling and the KV_KEY_FROM_RAW key contract
+   against the real keymap.h. ASan/UBSan, no I/O beyond the PASS line. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "kvui.h"
+#include "keymap.h"
+
+/* ---------- fake kv_api_t: count draws, record text ---------- */
+static int n_fill, n_rect, n_line;
+static char texts[64][64];
+static int n_texts;
+static kv_i32 fake_width(void)  { return 420; }
+static kv_i32 fake_height(void) { return 300; }
+static kv_u32 fake_rgb(kv_u8 r, kv_u8 g, kv_u8 b) {
+    return ((kv_u32)r << 16) | ((kv_u32)g << 8) | b;
+}
+static void fake_fill(kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h, kv_u32 c) {
+    (void)x; (void)y; (void)w; (void)h; (void)c; n_fill++;
+}
+static void fake_rect(kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h, kv_u32 c) {
+    (void)x; (void)y; (void)w; (void)h; (void)c; n_rect++;
+}
+static void fake_line(kv_i32 x0, kv_i32 y0, kv_i32 x1, kv_i32 y1, kv_u32 c) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)c; n_line++;
+}
+static void fake_text(kv_i32 x, kv_i32 y, const char *s, kv_u32 fg,
+                      kv_u32 bg) {
+    (void)x; (void)y; (void)fg; (void)bg;
+    assert(n_texts < 64);
+    strncpy(texts[n_texts], s, sizeof(texts[0]) - 1);
+    texts[n_texts][sizeof(texts[0]) - 1] = 0;
+    n_texts++;
+}
+static kv_i32 fake_text_width(const char *s) {
+    return (kv_i32)(strlen(s) * KV_CHAR_W);
+}
+static void fake_status(const char *s) { (void)s; }
+static kv_u32 fake_ticks(void)  { return 0; }
+static kv_u32 fake_hz(void)     { return 60; }
+static kv_u32 fake_seconds(void){ return 0; }
+static void fake_clock(kv_i32 *h, kv_i32 *m, kv_i32 *s) {
+    *h = 0; *m = 0; *s = 0;
+}
+static void fake_beep(kv_u32 f, kv_u32 ms) { (void)f; (void)ms; }
+static void *fake_alloc(kv_u32 n) { (void)n; return 0; }
+static void  fake_release(void *p) { (void)p; }
+static kv_i32 fake_file_read(const char *n, void *b, kv_u32 m) {
+    (void)n; (void)b; (void)m; return -1;
+}
+static kv_i32 fake_file_write(const char *n, const void *b, kv_u32 s) {
+    (void)n; (void)b; (void)s; return -1;
+}
+static kv_i32 fake_file_delete(const char *n) { (void)n; return -1; }
+static kv_i32 fake_file_list(kv_i32 i, char *n40, kv_u32 *s) {
+    (void)i; (void)n40; (void)s; return -1;
+}
+static kv_i32 fake_file_exists(const char *n) { (void)n; return 0; }
+static void *fake_mem_set(void *d, int c, kv_u32 n) { return memset(d, c, n); }
+static void *fake_mem_copy(void *d, const void *s, kv_u32 n) {
+    return memcpy(d, s, n);
+}
+static kv_u32 fake_str_len(const char *s) { return (kv_u32)strlen(s); }
+static kv_i32 fake_str_cmp(const char *a, const char *b) {
+    return (kv_i32)strcmp(a, b);
+}
+static void fake_str_copy(char *d, const char *s, kv_u32 max) {
+    strncpy(d, s, max);   /* the kernel's api_strcpy: strncpy, no force-0 */
+}
+static void fake_format(char *buf, kv_u32 size, const char *fmt, ...) {
+    (void)fmt;
+    if (size) buf[0] = 0;
+}
+static kv_u32 fake_random(void) { return 4; }
+static void fake_log(const char *s) { (void)s; }
+static kv_u32 fake_lang(void) { return 0; }
+static kv_u32 fake_delta_ms(void) { return 16; }
+
+static kv_api_t api;
+
+/* ---------- message log + window procedure ---------- */
+#define LOG_MAX 256
+static kvui_msg_t log[LOG_MAX];
+static int nlog;
+static int consume_key;      /* what wndproc returns for KEYDOWN */
+
+static void reset_log(void) { nlog = 0; }
+static const kvui_msg_t *last(void) { assert(nlog > 0); return &log[nlog - 1]; }
+
+static int wndproc(const kvui_msg_t *m) {
+    assert(nlog < LOG_MAX);
+    log[nlog++] = *m;
+    if (m->msg == KVUI_MSG_CREATE) {
+        kvui_label(1, 0, 0, 100, 16, "title");
+        kvui_button(2, 0, 20, 120, 28, "Push");
+        kvui_edit(3, 0, 60, 200, 26, "ab");
+        kvui_edit(4, 0, 100, 200, 26, "cd");
+        kvui_checkbox(5, 0, 140, 200, 22, "ck", 0);
+        kvui_button(6, 0, 180, 120, 28, "Dis");
+        kvui_enable(6, 0);
+        return 0;
+    }
+    if (m->msg == KVUI_MSG_KEYDOWN) return consume_key;
+    return 0;
+}
+
+int main(void) {
+    kv_app_t *app;
+    int i;
+
+    api.api_version = KV_API_VERSION;
+    api.width = fake_width; api.height = fake_height;
+    api.rgb = fake_rgb;
+    api.fill = fake_fill; api.rect = fake_rect; api.line = fake_line;
+    api.text = fake_text; api.text_width = fake_text_width;
+    api.status = fake_status;
+    api.alloc = fake_alloc; api.release = fake_release;
+    api.ticks = fake_ticks; api.hz = fake_hz; api.seconds = fake_seconds;
+    api.clock = fake_clock; api.beep = fake_beep;
+    api.file_read = fake_file_read; api.file_write = fake_file_write;
+    api.file_delete = fake_file_delete; api.file_list = fake_file_list;
+    api.file_exists = fake_file_exists;
+    api.mem_set = fake_mem_set; api.mem_copy = fake_mem_copy;
+    api.str_len = fake_str_len; api.str_cmp = fake_str_cmp;
+    api.str_copy = fake_str_copy; api.format = fake_format;
+    api.random = fake_random; api.log = fake_log;
+    api.lang = fake_lang; api.delta_ms = fake_delta_ms;
+
+    /* --- CREATE is synchronous inside kvui_init --- */
+    app = kvui_init(&api, wndproc, "t", 0, 0);
+    assert(app && nlog == 1 && log[0].msg == KVUI_MSG_CREATE);
+    assert(app->width == 420 && app->height == 300);   /* 0 falls back */
+    assert(strcmp(kvui_get_text(3), "ab") == 0);
+    assert(kvui_get_text(99) == NULL);                 /* unknown id */
+    assert(kvui_focus() == 3);                         /* first edit */
+    assert(kvui_api() == &api);
+
+    /* --- click a button: press only, BN_CLICKED --- */
+    reset_log();
+    app->on_click(60, 30, 1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 2 && log[0].code == KVUI_BN_CLICKED);
+    app->on_click(60, 30, 0);                          /* release: ignored */
+    assert(nlog == 1);
+
+    /* --- typing edits the focused field, EN_CHANGE each key --- */
+    reset_log();
+    app->on_key('x');
+    assert(strcmp(kvui_get_text(3), "abx") == 0);
+    assert(nlog == 2 && log[0].msg == KVUI_MSG_KEYDOWN && log[0].key == 'x');
+    assert(log[1].msg == KVUI_MSG_COMMAND && log[1].id == 3);
+    assert(log[1].code == KVUI_EN_CHANGE);
+
+    /* --- End / Backspace over a UTF-8 tail --- */
+    kvui_set_text(3, "a\xD0\xB1\xD0\xB2");             /* "aбв", 5 bytes */
+    app->on_key(KV_KEY_END);
+    app->on_key(KV_KEY_BKSP);
+    assert(strcmp(kvui_get_text(3), "a\xD0\xB1") == 0); /* whole "в" gone */
+    app->on_key(KV_KEY_BKSP);
+    assert(strcmp(kvui_get_text(3), "a") == 0);
+
+    /* --- Tab cycles focus between the two edits, wrapping --- */
+    app->on_key(KV_KEY_TAB);
+    assert(kvui_focus() == 4);
+    app->on_key(KV_KEY_TAB);
+    assert(kvui_focus() == 3);
+
+    /* --- checkbox: toggle + BN_CLICKED --- */
+    reset_log();
+    app->on_click(10, 145, 1);
+    assert(kvui_get_check(5) == 1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 5 && log[0].code == KVUI_BN_CLICKED);
+    kvui_set_check(5, 0);
+    assert(kvui_get_check(5) == 0);
+
+    /* --- labels are transparent; empty space reports LBUTTONDOWN --- */
+    reset_log();
+    app->on_click(50, 5, 1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_LBUTTONDOWN);
+    assert(log[0].x == 50 && log[0].y == 5);
+    reset_log();
+    app->on_click(500, 500, 1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_LBUTTONDOWN);
+
+    /* --- a disabled control swallows the press silently --- */
+    reset_log();
+    app->on_click(60, 190, 1);
+    assert(nlog == 0);
+
+    /* --- KEYDOWN: wndproc can eat the key, otherwise default runs --- */
+    reset_log();
+    consume_key = 1;
+    app->on_key('z');
+    assert(strcmp(kvui_get_text(3), "a") == 0);        /* untouched */
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_KEYDOWN);
+    consume_key = 0;
+    app->on_key('z');
+    assert(strcmp(kvui_get_text(3), "az") == 0);
+    assert(log[nlog - 1].msg == KVUI_MSG_COMMAND);
+    assert(log[nlog - 1].code == KVUI_EN_CHANGE);
+
+    /* --- Enter in an edit reports EN_ENTER --- */
+    reset_log();
+    app->on_key(KV_KEY_ENTER);
+    assert(last()->msg == KVUI_MSG_COMMAND && last()->id == 3);
+    assert(last()->code == KVUI_EN_ENTER);
+
+    /* --- set_focus / focus / enable --- */
+    kvui_set_focus(4);
+    assert(kvui_focus() == 4);
+    kvui_set_focus(99);                                 /* unknown: no-op */
+    assert(kvui_focus() == 4);
+    kvui_set_focus(0);
+    assert(kvui_focus() == 0);
+    kvui_set_focus(3);
+    assert(kvui_focus() == 3);
+
+    /* --- PAINT: wndproc paints first, then controls draw text --- */
+    reset_log();
+    n_texts = n_fill = n_rect = n_line = 0;
+    app->on_draw();
+    assert(log[0].msg == KVUI_MSG_PAINT);
+    assert(n_texts >= 5 && n_fill >= 5 && n_rect >= 5);
+    assert(strcmp(texts[0], "title") == 0);             /* label first */
+
+    /* --- TIMER carries delta_ms; CLOSE is delivered --- */
+    reset_log();
+    app->on_tick();
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_TIMER && log[0].wparam == 16);
+    reset_log();
+    app->on_close();
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_CLOSE);
+
+    /* --- the key contract: raw keymap codes are ABI codes --- */
+    assert(KV_KEY_FROM_RAW(KEY_UP)    == KV_KEY_UP);
+    assert(KV_KEY_FROM_RAW(KEY_DOWN)  == KV_KEY_DOWN);
+    assert(KV_KEY_FROM_RAW(KEY_LEFT)  == KV_KEY_LEFT);
+    assert(KV_KEY_FROM_RAW(KEY_RIGHT) == KV_KEY_RIGHT);
+    assert(KV_KEY_FROM_RAW(KEY_HOME)  == KV_KEY_HOME);
+    assert(KV_KEY_FROM_RAW(KEY_END)   == KV_KEY_END);
+    assert(KV_KEY_FROM_RAW(KEY_PGUP)  == KV_KEY_PGUP);
+    assert(KV_KEY_FROM_RAW(KEY_PGDN)  == KV_KEY_PGDN);
+    assert(KV_KEY_FROM_RAW(KEY_DEL)   == KV_KEY_DEL);
+    assert(KV_KEY_FROM_RAW(KEY_INS)   == KV_KEY_INS);
+    assert(KV_KEY_FROM_RAW(KEY_F1)    == KV_KEY_F1);
+    assert(KV_KEY_FROM_RAW(KEY_F10)   == KV_KEY_F10);
+    assert(KV_KEY_FROM_RAW('a') == 'a');               /* ASCII untouched */
+    assert(KV_KEY_FROM_RAW(27) == 27);                 /* Esc untouched   */
+    assert(KV_KEY_FROM_RAW(0x81) == 0x100);
+    assert(KV_KEY_FROM_RAW(KV_KEY_UP) == KV_KEY_UP);   /* idempotent      */
+    assert(KV_KEY_FROM_RAW(10) == 10);
+
+    /* --- a translated arrow reaches the wndproc as an ABI key --- */
+    reset_log();
+    app->on_key(KV_KEY_FROM_RAW(KEY_UP));
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_KEYDOWN);
+    assert(log[0].key == KV_KEY_UP);
+
+    /* --- set_text / get_text roundtrip on every kind --- */
+    kvui_set_text(1, "hello");
+    assert(strcmp(kvui_get_text(1), "hello") == 0);
+    kvui_set_text(99, "x");                             /* unknown: no-op */
+    assert(kvui_get_text(99) == NULL);
+
+    (void)i;
+    puts("kvui: CREATE/PAINT/KEYDOWN/COMMAND/LBUTTONDOWN/TIMER/CLOSE, "
+         "hit-test, edit + UTF-8, focus cycle, enable, keymap translation PASS");
+    return 0;
+}

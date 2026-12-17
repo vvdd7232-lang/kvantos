@@ -65,15 +65,38 @@ typedef struct {
 
 /* ---------- keyboard events ----------
    Ordinary characters arrive as ASCII/CP866 codes. Special keys use
-   values above 255 that match the kernel's internal codes. */
+   values above 255; the kernel keymap numbers them 0x81..0x9F and
+   kapp_key() translates them with KV_KEY_FROM_RAW before delivery,
+   so an application only ever sees the constants below. */
 #define KV_KEY_UP     0x100
 #define KV_KEY_DOWN   0x101
 #define KV_KEY_LEFT   0x102
 #define KV_KEY_RIGHT  0x103
+#define KV_KEY_HOME   0x104
+#define KV_KEY_END    0x105
+#define KV_KEY_PGUP   0x106
+#define KV_KEY_PGDN   0x107
+#define KV_KEY_DEL    0x108
+#define KV_KEY_INS    0x109
+#define KV_KEY_F1     0x10F
+#define KV_KEY_F2     0x110
+#define KV_KEY_F3     0x111
+#define KV_KEY_F4     0x112
+#define KV_KEY_F5     0x113
+#define KV_KEY_F6     0x114
+#define KV_KEY_F7     0x115
+#define KV_KEY_F8     0x116
+#define KV_KEY_F9     0x117
+#define KV_KEY_F10    0x118
 #define KV_KEY_ENTER  '\n'
 #define KV_KEY_ESC    27
 #define KV_KEY_BKSP   8
 #define KV_KEY_TAB    9
+
+/* Raw keymap code -> ABI key: 0x81..0x9F maps to 0x100..0x11E (+0x7F),
+   everything else passes through unchanged (idempotent for ABI keys).
+   kapp_key() applies it; host tests pin it against include/keymap.h. */
+#define KV_KEY_FROM_RAW(k) ((k) >= 0x81 && (k) <= 0x9F ? (k) + 0x7F : (k))
 
 /* Cell size of the built-in font - needed for layout */
 #define KV_CHAR_W 8

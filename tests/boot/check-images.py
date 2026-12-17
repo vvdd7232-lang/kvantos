@@ -91,18 +91,18 @@ for i, blob in enumerate(expected):
     assert offset >= 2048 and offset + sectors * 2048 <= len(direct)
     assert direct[offset:offset + size] == blob
 print('Direct loader: absolute CD LBAs + table bounds + kernel/app payloads PASS')
-assert len(list(Path('release/apps').glob('*.kapp'))) == 11
-assert len(list(Path('release/apps64').glob('*.kapp'))) == 11
+assert len(list(Path('release/apps').glob('*.kapp'))) == 12
+assert len(list(Path('release/apps64').glob('*.kapp'))) == 12
 subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd='release', check=True,
                stdout=subprocess.DEVNULL)
-print('Release: 11 apps per architecture + all SHA-256 checksums PASS')
+print('Release: 12 apps per architecture + all SHA-256 checksums PASS')
 
 # The standalone BIOS installer no longer duplicates loadable .mod files.
-# Its memdisk contains exactly the menu, a gzip ELF, and the 11 applications.
+# Its memdisk contains exactly the menu, a gzip ELF, and the 12 applications.
 if Path('build/hd-memdisk.tar').exists():
     with tarfile.open('build/hd-memdisk.tar') as archive:
         names=archive.getnames()
-        assert len(names)==13 and not any(n.endswith('.mod') for n in names)
+        assert len(names)==14 and not any(n.endswith('.mod') for n in names)
         kernel=gzip.decompress(archive.extractfile('boot/kvant.bin').read())
         assert kernel[:4]==b'\x7fELF'
         assert elf_loads(kernel)[1]==elf_loads(Path('release/kvant.bin').read_bytes())[1]

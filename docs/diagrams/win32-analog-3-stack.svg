@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="800" viewBox="0 0 1020 800" font-family="Segoe UI, DejaVu Sans, Arial, sans-serif">
+  <!-- KvantOS analog of the Windows NT architecture stack (NTDLL -> System Service Dispatcher -> Executive -> Kernel -> HAL) -->
+  <rect x="0" y="0" width="1020" height="800" fill="#ffffff"/>
+
+  <defs>
+    <marker id="arr3" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L9,3.5 L0,7 Z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- ===== Top: task / app / subsystem columns ===== -->
+  <text x="30" y="26" font-size="14" font-weight="bold" fill="#222">Системные задачи</text>
+  <rect x="25" y="36" width="180" height="34" fill="#eee" stroke="#555"/>
+  <text x="115" y="58" font-size="13.5" text-anchor="middle" fill="#111">kvsh + GUI (guimenu)</text>
+  <rect x="33" y="64" width="180" height="34" fill="#eee" stroke="#555"/>
+  <text x="123" y="86" font-size="13.5" text-anchor="middle" fill="#111">panel / Program Manager</text>
+  <rect x="41" y="92" width="180" height="34" fill="#eee" stroke="#555"/>
+  <text x="131" y="114" font-size="13.5" text-anchor="middle" fill="#111">settings, filemgr, textedit</text>
+
+  <text x="245" y="26" font-size="14" font-weight="bold" fill="#222">Сервисы ядра</text>
+  <rect x="240" y="36" width="170" height="34" fill="#eee" stroke="#555"/>
+  <text x="325" y="58" font-size="13.5" text-anchor="middle" fill="#111">/proc (procfs)</text>
+  <rect x="248" y="64" width="170" height="34" fill="#eee" stroke="#555"/>
+  <text x="333" y="86" font-size="13.5" text-anchor="middle" fill="#111">sector_tx / FAT WAL</text>
+  <rect x="256" y="92" width="170" height="34" fill="#eee" stroke="#555"/>
+  <text x="341" y="114" font-size="13.5" text-anchor="middle" fill="#111">usb import / rescan</text>
+
+  <text x="455" y="26" font-size="14" font-weight="bold" fill="#222">Приложения .kapp</text>
+  <rect x="450" y="36" width="230" height="34" fill="#e8f4e8" stroke="#555"/>
+  <text x="565" y="58" font-size="13.5" text-anchor="middle" fill="#111">GUI: 11 apps + Workshop</text>
+  <rect x="458" y="64" width="230" height="34" fill="#e8f4e8" stroke="#555"/>
+  <text x="573" y="86" font-size="13.5" text-anchor="middle" fill="#111">Console: kvsh-команды</text>
+  <rect x="466" y="92" width="230" height="34" fill="#e8f4e8" stroke="#555"/>
+  <text x="581" y="114" font-size="13.5" text-anchor="middle" fill="#111">ring3 ABI4: boxes/pixels</text>
+
+  <text x="725" y="26" font-size="14" font-weight="bold" fill="#222">Подсистемы окружения</text>
+  <rect x="720" y="36" width="275" height="34" fill="#eee" stroke="#555"/>
+  <text x="857" y="58" font-size="13.5" text-anchor="middle" fill="#111">i18n EN/RU (T(), lang)</text>
+  <rect x="728" y="64" width="275" height="34" fill="#eee" stroke="#555"/>
+  <text x="865" y="86" font-size="13.5" text-anchor="middle" fill="#111">C-мастерская (mcc, M5)</text>
+  <rect x="736" y="92" width="275" height="34" fill="#eee" stroke="#555"/>
+  <text x="873" y="114" font-size="13.5" text-anchor="middle" fill="#111">USB-импорт FAT/GPT (M6)</text>
+
+  <!-- ===== NTDLL analog band ===== -->
+  <rect x="25" y="150" width="970" height="46" fill="#ddd" stroke="#555" stroke-width="1.5"/>
+  <text x="510" y="179" font-size="17" text-anchor="middle" fill="#111">kv_api_t  /  ks-заглушки (int 0x80)   —   аналог NTDLL.DLL</text>
+
+  <line x1="115" y1="126" x2="115" y2="150" stroke="#555" stroke-width="1.6" marker-end="url(#arr3)"/>
+  <line x1="333" y1="126" x2="333" y2="150" stroke="#555" stroke-width="1.6" marker-end="url(#arr3)"/>
+  <line x1="573" y1="126" x2="573" y2="150" stroke="#555" stroke-width="1.6" marker-end="url(#arr3)"/>
+  <line x1="865" y1="126" x2="865" y2="150" stroke="#555" stroke-width="1.6" marker-end="url(#arr3)"/>
+
+  <!-- ===== User / kernel boundary ===== -->
+  <line x1="0" y1="215" x2="1020" y2="215" stroke="#c00" stroke-width="2.5"/>
+  <text x="14" y="209" font-size="13.5" fill="#222">User mode (ring 3 для ABI4; ABI2/3 сегодня в ring 0)</text>
+  <text x="14" y="238" font-size="13.5" fill="#222">Kernel mode (ring 0)</text>
+
+  <!-- ===== System Service Dispatcher ===== -->
+  <rect x="25" y="258" width="970" height="50" fill="#cfcfcf" stroke="#555" stroke-width="1.5"/>
+  <text x="510" y="288" font-size="16.5" text-anchor="middle" fill="#111">Диспетчер системных вызовов: isr128 (int 0x80), kapp_dispatch, ks_dispatch   —   аналог System Service Dispatcher</text>
+
+  <line x1="510" y1="196" x2="510" y2="258" stroke="#555" stroke-width="1.8" marker-end="url(#arr3)"/>
+
+  <!-- ===== Kernel-mode callable interfaces (Executive) ===== -->
+  <rect x="25" y="338" width="735" height="46" fill="#e5e5e5" stroke="#555"/>
+  <text x="392" y="367" font-size="15.5" text-anchor="middle" fill="#111">Вызываемые из ядра интерфейсы (аналог kernel-mode callable interfaces)</text>
+
+  <!-- interface columns -->
+  <rect x="25" y="384" width="735" height="140" fill="#f5f5f5" stroke="#555"/>
+  <line x1="147" y1="384" x2="147" y2="524" stroke="#888"/>
+  <line x1="270" y1="384" x2="270" y2="524" stroke="#888"/>
+  <line x1="392" y1="384" x2="392" y2="524" stroke="#888"/>
+  <line x1="515" y1="384" x2="515" y2="524" stroke="#888"/>
+  <line x1="637" y1="384" x2="637" y2="524" stroke="#888"/>
+
+  <text x="86" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Файлы / VFS</text>
+  <text x="86" y="434" font-size="12" text-anchor="middle" fill="#333">kvfs, fat, ntfs,</text>
+  <text x="86" y="452" font-size="12" text-anchor="middle" fill="#333">ramfs, procfs,</text>
+  <text x="86" y="470" font-size="12" text-anchor="middle" fill="#333">vfs_native</text>
+  <text x="86" y="505" font-size="11.5" text-anchor="middle" fill="#666">(I/O Mgr + File Sys)</text>
+
+  <text x="208" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Окна / GUI</text>
+  <text x="208" y="434" font-size="12" text-anchor="middle" fill="#333">gui.c, kapp.c,</text>
+  <text x="208" y="452" font-size="12" text-anchor="middle" fill="#333">user_surface</text>
+  <text x="208" y="470" font-size="12" text-anchor="middle" fill="#333">(shared ARGB)</text>
+  <text x="208" y="505" font-size="11.5" text-anchor="middle" fill="#666">(аналог USER/GDI)</text>
+
+  <text x="331" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Задачи</text>
+  <text x="331" y="434" font-size="12" text-anchor="middle" fill="#333">sched.c,</text>
+  <text x="331" y="452" font-size="12" text-anchor="middle" fill="#333">irq-guard,</text>
+  <text x="331" y="470" font-size="12" text-anchor="middle" fill="#333">kapp guard</text>
+  <text x="331" y="505" font-size="11.5" text-anchor="middle" fill="#666">(Process &amp; Threads)</text>
+
+  <text x="453" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Память</text>
+  <text x="453" y="434" font-size="12" text-anchor="middle" fill="#333">pmm, paging,</text>
+  <text x="453" y="452" font-size="12" text-anchor="middle" fill="#333">heap (kmalloc),</text>
+  <text x="453" y="470" font-size="12" text-anchor="middle" fill="#333">ku_space (CPL3)</text>
+  <text x="453" y="505" font-size="11.5" text-anchor="middle" fill="#666">(Virtual Memory)</text>
+
+  <text x="576" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Устройства</text>
+  <text x="576" y="434" font-size="12" text-anchor="middle" fill="#333">pci, ata, ahci,</text>
+  <text x="576" y="452" font-size="12" text-anchor="middle" fill="#333">usb UHCI/EHCI,</text>
+  <text x="576" y="470" font-size="12" text-anchor="middle" fill="#333">ps/2, rtc, serial</text>
+  <text x="576" y="505" font-size="11.5" text-anchor="middle" fill="#666">(I/O Mgr + PnP)</text>
+
+  <text x="698" y="410" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#111">Текст / время</text>
+  <text x="698" y="434" font-size="12" text-anchor="middle" fill="#333">charset, i18n,</text>
+  <text x="698" y="452" font-size="12" text-anchor="middle" fill="#333">textedit, rtc,</text>
+  <text x="698" y="470" font-size="12" text-anchor="middle" fill="#333">timer 500 Гц</text>
+  <text x="698" y="505" font-size="11.5" text-anchor="middle" fill="#666">(Object Mgr analog)</text>
+
+  <!-- right column: graphics stack -->
+  <rect x="775" y="338" width="220" height="186" fill="#e5e5e5" stroke="#555"/>
+  <text x="885" y="366" font-size="14" text-anchor="middle" font-weight="bold" fill="#111">Windows USER/GDI</text>
+  <text x="885" y="386" font-size="14" text-anchor="middle" font-weight="bold" fill="#111">→ графика</text>
+  <line x1="775" y1="404" x2="995" y2="404" stroke="#888"/>
+  <text x="885" y="428" font-size="12.5" text-anchor="middle" fill="#333">fb.c, font8x16/AA,</text>
+  <text x="885" y="448" font-size="12.5" text-anchor="middle" fill="#333">dirty rectangles,</text>
+  <text x="885" y="468" font-size="12.5" text-anchor="middle" fill="#333">композитор KvantGUI</text>
+  <text x="885" y="496" font-size="12" text-anchor="middle" fill="#666">(аналог Graphics drivers)</text>
+  <text x="885" y="514" font-size="12" text-anchor="middle" fill="#666">VBE/Bochs/SVGA II</text>
+
+  <line x1="392" y1="338" x2="392" y2="316" stroke="#555" stroke-width="1.8" marker-end="url(#arr3)"/>
+
+  <!-- ===== Kernel core ===== -->
+  <rect x="25" y="560" width="970" height="54" fill="#cfcfcf" stroke="#555" stroke-width="1.5"/>
+  <text x="510" y="593" font-size="16.5" text-anchor="middle" fill="#111">Ядро: GDT, IDT, PIC, PIT, syscall gate, планировщик, panic   —   аналог Kernel</text>
+
+  <line x1="392" y1="524" x2="392" y2="560" stroke="#555" stroke-width="1.8" marker-end="url(#arr3)"/>
+
+  <!-- ===== HAL analog ===== -->
+  <rect x="25" y="648" width="970" height="54" fill="#e0e0e0" stroke="#555" stroke-width="1.5"/>
+  <text x="510" y="672" font-size="15.5" text-anchor="middle" fill="#111">Аппаратный слой: порты I/O, DMA-пути, MMIO, фреймбуфер, CMOS/RTC</text>
+  <text x="510" y="693" font-size="12.5" text-anchor="middle" fill="#444">(аналог HAL — в KvantOS нет отдельного .hal-файла, это порты и регистры в драйверах)</text>
+
+  <line x1="510" y1="614" x2="510" y2="648" stroke="#555" stroke-width="1.8" marker-end="url(#arr3)"/>
+
+  <!-- ===== Hardware ===== -->
+  <rect x="25" y="736" width="970" height="48" fill="#f0f0f0" stroke="#555" stroke-width="1.5"/>
+  <text x="510" y="766" font-size="15.5" text-anchor="middle" fill="#111">Железо x86: BIOS/i386 (GRUB) и UEFI/x86-64 (BOOTX64.EFI), PIT 500 Гц, PS/2, ATA/AHCI/USB, VBE</text>
+
+  <line x1="510" y1="702" x2="510" y2="736" stroke="#555" stroke-width="1.8" marker-end="url(#arr3)"/>
+</svg>
