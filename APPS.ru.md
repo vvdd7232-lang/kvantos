@@ -794,6 +794,29 @@ sys->log(buf);
 
 ---
 
+### `kvcrt` — CRT на стороне приложения
+
+`sdk/kvcrt.c`, заголовок `kvcrt.h` (линкуется в `CRT_APPS`, сейчас
+kvuidemo). Строки, файлы и таймеры поверх `kv_api_t`:
+
+- `kv_crt_init(api)` — обязателен перед вызовами файлов (строки и
+  таймеры ничего не требуют);
+- `kv_strstr(haystack, needle)` — `strstr` для `.kapp`;
+- `kv_snprintf(buf, size, fmt, ...)` — набор спецификаторов
+  kernel/printf.c (`%d %i %u %x %X %b %p %c %s %%`, ширина и нули;
+  **без `%f`**: float не линкуется в `.kapp` без libgcc);
+- `kv_fopen(name, "r"|"w"|"a") / kv_fclose / kv_fread / kv_fwrite /
+  kv_fgets` — весь файл живёт в буфере 64 КБ; `"r"` требует
+  существования, `"w"` обрезает, `"a"` дописывает; записи доходят
+  до диска в `kv_fclose`;
+- `kv_set_timer(id, interval_ms) / kv_kill_timer(id) /
+  kv_timer_poll(delta_ms)` — poll-модель SetTimer, 8 слотов;
+- выбор файла: `kvui_file_dialog(title)` + `kvui_file_dialog_result()` —
+  модальный список (контрол kvui `kvui_list`) поверх
+  `kv_api_t::file_list`, итог приходит как `KVUI_MSG_DIALOG`
+  (code 1 = выбрано); команды самого диалога не доходят до оконной
+  процедуры приложения.
+
 ## Приложение: устройство KvFS
 
 Знать это, чтобы писать приложения, не обязательно, но полезно, если

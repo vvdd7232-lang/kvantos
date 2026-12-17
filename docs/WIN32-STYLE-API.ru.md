@@ -222,11 +222,28 @@ KvantOS ([win32-analog-3-stack.svg](diagrams/win32-analog-3-stack.svg)):
 - QEMU-матрица на обеих архитектурах — CI (`gui-smoke`, `qemu-smoke`,
   boot-тесты на i386 и x86-64); локально qemu отсутствует.
 
-### Волна 3 — расширенный kvcrt
+### Волна 3 — расширенный kvcrt ✅ сделано
 
-- Строки (`kv_strstr`, `kv_snprintf` с %f?), файлы высокого уровня
-  (`kv_fopen`-подобный), таймеры (`kv_set_timer` — аналог SetTimer),
-  диалоги выбора файла поверх filemgr.
+- `include/kvcrt.h` + `sdk/kvcrt.c` (CRT_APPS: kvuidemo):
+  строки (`kv_strstr`, `kv_snprintf` — те же спецификаторы, что в
+  kernel/printf.c, **без `%f`**: float в `.kapp` не тянем — нет libgcc);
+  файлы (`kv_fopen`/`kv_fclose`/`kv_fread`/`kv_fwrite`/`kv_fgets` —
+  весь файл в буфере 64 КБ; «r» требует существования, «w» обрезает,
+  «a» хранит старое, записи доходят до диска в fclose);
+  таймеры (`kv_set_timer`/`kv_kill_timer`/`kv_timer_poll` — poll-модель,
+  8 слотов, аналог SetTimer/KillTimer).
+- Диалоги выбора файла поверх filemgr: `kvui_list` (список строк с
+  пропорциональной прокруткой, клик = выделение, повторный клик =
+  выбор в filemgr-стиле) + `kvui_file_dialog(title)` — модальный
+  список поверх `kv_api_t::file_list`; команды его кнопок/списка
+  перехватываются внутри kvui и не доходят до оконной процедуры
+  приложения (аналог DialogBox). Результат: `KVUI_MSG_DIALOG code==1`
+  + `kvui_file_dialog_result()`.
+- Демо (kvuidemo): кнопка Open... → выбор файла → первая строка
+  читается через kv_fopen/kv_fgets и показывается в статусе.
+- Тесты: tests/kvcrt (fake api с in-memory FS: strstr, snprintf
+  с width/zero/INT_MIN/обрезкой, файлы r/w/a/fgets, таймеры);
+  сценарий файлового диалога в tests/kvui; строка в CI.
 
 ### Что НЕ делаем
 

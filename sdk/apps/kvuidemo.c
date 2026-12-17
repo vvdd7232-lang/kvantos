@@ -3,6 +3,7 @@
    changes the greeting, and the code of the last key pressed.
    KAPP_NAME "KVUI Demo" */
 #include "kvui.h"
+#include "kvcrt.h"        /* kv_strstr/kv_snprintf/kv_fopen: SDK CRT */
 
 enum {
     ID_L_TITLE = 1,
@@ -15,6 +16,7 @@ enum {
     ID_L_KEY,
     ID_L_HINT,
     ID_BTN_ABOUT,
+    ID_BTN_OPEN,
     ID_D_TEXT1 = 51,            /* modal dialog controls */
     ID_D_TEXT2,
     ID_D_OK
@@ -72,8 +74,9 @@ static int wndproc(const kvui_msg_t *m) {
         kvui_label(ID_L_HINT, 10, 224, 400, 18,
                    KV_T(sys, "Tab switches fields, Enter says hello",
                             "Tab переключает поля, Enter здоровается"));
-        kvui_button(ID_BTN_ABOUT, 290, 164, 110, 22,
+        kvui_button(ID_BTN_ABOUT, 268, 164, 72, 22,
                     KV_T(sys, "About", "О программе"));
+        kvui_button(ID_BTN_OPEN, 346, 164, 70, 22, "Open...");
         return 0;
 
     case KVUI_MSG_PAINT:
@@ -122,6 +125,12 @@ static int wndproc(const kvui_msg_t *m) {
             }
             return 0;
         }
+        if (m->id == ID_BTN_OPEN && m->code == KVUI_BN_CLICKED) {
+            /* the ready-made file dialog: list of kvfs files + Open/Cancel,
+               its own commands never reach this procedure */
+            kvui_file_dialog(KV_T(sys, "Open file", "Открыть файл"));
+            return 0;
+        }
         if (m->id == ID_D_OK && m->code == KVUI_BN_CLICKED) {
             kvui_dialog_end(0);
             return 0;
@@ -147,6 +156,24 @@ static int wndproc(const kvui_msg_t *m) {
         return 0;
 
     case KVUI_MSG_DIALOG:
+        if (m->code == 1 && kvui_file_dialog_result()) {
+            /* chosen: open it with kv_fopen and show the first line */
+            const char *name = kvui_file_dialog_result();
+            kv_file_t *f = kv_fopen(name, "r");
+            char line[64];
+            int got = f && kv_fgets(f, line, sizeof(line)) != 0;
+            if (f) kv_fclose(f);
+            if (got) {
+                kv_snprintf(buf, sizeof(buf), "%s: %s", name, line);
+                kvui_set_text(ID_L_HINT, buf);
+            } else {
+                kv_snprintf(buf, sizeof(buf), "%s: (empty or unreadable)",
+                            name);
+                kvui_set_text(ID_L_HINT, buf);
+            }
+            kvui_api()->status(buf);
+            return 0;
+        }
         sys->format(buf, sizeof(buf), KV_T(sys, "Dialog closed: %d",
                                             "Диалог закрыт: %d"), m->code);
         kvui_api()->status(buf);
@@ -182,5 +209,6 @@ static int wndproc(const kvui_msg_t *m) {
 
 kv_app_t *kapp_main(const kv_api_t *api) {
     sys = api;
+    kv_crt_init(api);     /* the CRT needs the kernel's file calls */
     return kvui_init(api, wndproc, "KVUI Demo", 420, 300);
 }
