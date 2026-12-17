@@ -2,7 +2,7 @@
 
 *Read this in [Русский](APPS.ru.md).*
 
-Interface version: **KvApp ABI 3** (the kernel also runs existing ABI-2 applications)
+Interface version: **KvApp ABI 4** (the kernel also runs existing ABI-2 and ABI-3 applications)
 File format: **`.kapp`**, version 1
 
 This is an exhaustive description of how KvantOS applications are built and how
@@ -168,8 +168,9 @@ Limits:
 
 * code + bss must not exceed **2 MiB**;
 * the entry point must fall inside the image;
-* the kernel accepts ABI 2 and ABI 3; other `api_version` values are refused
-  with a clear diagnostic. ABI 2 remains supported for existing applications.
+* the kernel accepts ABI 2 through ABI 4; other `api_version` values are refused
+  with a clear diagnostic. ABI 2 and ABI 3 remain supported for existing
+  applications.
 
 The header is produced by `sdk/mkkapp.py` — you never assemble it by hand.
 
@@ -289,6 +290,23 @@ instead of advancing one simulation step per callback. For example, a game can
 keep a fixed 100 ms step with `accumulator += sys->delta_ms()` and process steps
 while the accumulator is at least 100. This keeps gameplay stable when the GUI
 runs at 30 fps, 60 fps or uncapped.
+
+### Window and cursor (ABI 4)
+
+ABI 4 appends four pointers after `delta_ms`, so the ABI-2/3 layout of the
+table is untouched:
+
+| Function | Description |
+|---|---|
+| `void inset(&left, &top, &right, &bottom)` | Borders of the client area inside the window — the `AdjustWindowRectEx` pattern: window size = client size + `left` + `right` by `top` + `bottom` |
+| `void invalidate(x, y, w, h)` | Ask the shell to repaint a client-area region (coordinates are clipped to the client rect) |
+| `void set_title(s)` | Change the window title at run time — caption, taskbar entry and status line follow |
+| `void set_cursor(shape)` | `KV_CURSOR_ARROW` (0) or `KV_CURSOR_WAIT` (1); anything else falls back to the arrow, and the arrow is restored when the application unloads |
+
+For an application built against ABI 2 or 3 the kernel keeps null in these
+slots (exactly as `delta_ms` is null on ABI 2), so check `api->api_version >= 4`
+— or the pointer itself — before calling if your code must run against older
+tables.
 
 ### Strings and memory
 

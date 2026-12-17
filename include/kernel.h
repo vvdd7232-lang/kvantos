@@ -320,6 +320,13 @@ int         kapp_in_app(void);
 void        kapp_note_fault(const char *why);
 void        kapp_recover(const char *why);
 void        gui_log(const char *s);
+/* The chrome around an application's client area and the ABI-4 window
+   services kapp.c forwards to the shell (kv_api_t::inset/invalidate/
+   set_title/set_cursor). */
+void        gui_client_borders(i32 *left, i32 *top, i32 *right, i32 *bottom);
+void        gui_damage(i32 x, i32 y, i32 w, i32 h);
+void        gui_set_app_title(const char *t);
+void        gui_set_cursor(i32 shape);
 
 /* ---------- multiboot ---------- */
 typedef struct {

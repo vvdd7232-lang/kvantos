@@ -2,10 +2,22 @@
    edit behaviour, focus cycling and the KV_KEY_FROM_RAW key contract
    against the real keymap.h. ASan/UBSan, no I/O beyond the PASS line. */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "kvui.h"
 #include "keymap.h"
+
+/* ---------- the ABI-4 append contract: old fields never move ---------- */
+_Static_assert(KV_API_VERSION == 4, "kvapp.h must advertise ABI 4");
+_Static_assert(offsetof(kv_api_t, api_version) == 0, "stable prefix");
+_Static_assert(offsetof(kv_api_t, delta_ms) < offsetof(kv_api_t, inset) &&
+               offsetof(kv_api_t, inset) < offsetof(kv_api_t, invalidate) &&
+               offsetof(kv_api_t, invalidate) < offsetof(kv_api_t, set_title) &&
+               offsetof(kv_api_t, set_title) < offsetof(kv_api_t, set_cursor),
+               "ABI 4 appends after ABI 3, in declaration order");
+_Static_assert(KV_CURSOR_ARROW == 0 && KV_CURSOR_WAIT == 1,
+               "cursor shape codes");
 
 /* ---------- fake kv_api_t: count draws, record text ---------- */
 static int n_fill, n_rect, n_line;

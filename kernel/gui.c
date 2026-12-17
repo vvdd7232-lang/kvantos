@@ -4,6 +4,7 @@
  *  Drawing goes into a back buffer that is then blitted to screen.
  * ============================================================ */
 #include "kernel.h"
+#include "kvapp.h"    /* KV_CURSOR_* for gui_set_cursor (ABI 4) */
 #include "vfs.h"
 #include "filemgr.h"
 #include "gui_store_policy.h"
@@ -296,6 +297,34 @@ static void damage_add_rect(i32 x, i32 y, i32 w, i32 h) {
 
 static void damage_panel(void) {
     damage_add_rect(0, (i32)scr_h - PANEL_H, (i32)scr_w, PANEL_H);
+}
+
+/* The chrome around an application's client area — the exact numbers
+   kapp_opened() passes below (kv_api_t::inset, ABI 4). Keep the two in
+   sync: the window = client + these four borders. */
+void gui_client_borders(i32 *left, i32 *top, i32 *right, i32 *bottom) {
+    *left = 1;                    /* v->x + 1                    */
+    *top = TITLE_H + 1;           /* below the caption            */
+    *right = 1;                   /* v->w - 2                     */
+    *bottom = 1 + 20;             /* frame + the 20px status line */
+}
+
+/* Mark a screen rectangle for the next composite (kv_api_t::invalidate).
+   Screen coordinates; the caller clips to the client area first. */
+void gui_damage(i32 x, i32 y, i32 w, i32 h) {
+    damage_add_rect(x, y, w, h);
+}
+
+/* Retitle the running application's window (kv_api_t::set_title): both
+   the caption and the taskbar entry read window_t.title, and the status
+   line reads kapp_name() — the caller updates app_title itself. */
+void gui_set_app_title(const char *t) {
+    if (!t) return;
+    for (int i = 0; i < MAX_WIN; i++) {
+        if (!wins[i].used || wins[i].app != APP_USER) continue;
+        strncpy(wins[i].title, t, sizeof(wins[i].title) - 1);
+        wins[i].title[sizeof(wins[i].title) - 1] = 0;
+    }
 }
 
 /* identifiers of the Settings controls */
@@ -2184,6 +2213,17 @@ static void render_damage(void) {
 }
 
 /* the mouse cursor - an arrow with a tail */
+static int app_cursor_shape;  /* KV_CURSOR_* of the running app (ABI 4) */
+
+void gui_set_cursor(i32 shape) {
+    app_cursor_shape = (shape == KV_CURSOR_WAIT) ? KV_CURSOR_WAIT
+                                                 : KV_CURSOR_ARROW;
+}
+
+/* Screen cursor at the pointer: KV_CURSOR_ARROW (the classic 17-row
+   arrow) or the ABI-4 KV_CURSOR_WAIT hourglass. The shape is global UI
+   state, so kapp_unload() resets it — a WAIT can never outlive the app
+   that asked for it. */
 static void draw_cursor(i32 mx, i32 my) {
     static const char *arrow[] = {
         "X           ",
@@ -2204,8 +2244,26 @@ static void draw_cursor(i32 mx, i32 my) {
         "     X..X   ",
         "      XX    ",
     };
-    for (int r = 0; r < 17; r++) {
-        const char *row = arrow[r];
+    static const char *wait[] = {
+        "XXXXXXXXXXXXX",
+        "X...........X",
+        "X...XXXXX...X",
+        "X....XXX....X",
+        "X.....X.....X",
+        "X.....X.....X",
+        "X....XXX....X",
+        "X...XXXXX...X",
+        "X...........X",
+        "X...XXXXX...X",
+        "X..XXXXXXX..X",
+        "XXXXXXXXXXXXX",
+    };
+    const char **rows = app_cursor_shape == KV_CURSOR_WAIT ? wait : arrow;
+    int nrows = app_cursor_shape == KV_CURSOR_WAIT
+                    ? (int)(sizeof(wait) / sizeof(wait[0]))
+                    : (int)(sizeof(arrow) / sizeof(arrow[0]));
+    for (int r = 0; r < nrows; r++) {
+        const char *row = rows[r];
         for (int c = 0; row[c]; c++) {
             if (row[c] == 'X') fb_pixel((u32)(mx + c), (u32)(my + r), C_BLACK);
             else if (row[c] == '.') fb_pixel((u32)(mx + c), (u32)(my + r), C_WHITE);

@@ -18,6 +18,7 @@ enum {
 
 static const kv_api_t *sys;
 static int clicks;
+static kv_u32 busy_until;   /* WAIT cursor deadline, 0 = idle */
 
 static void paint_background(void) {
     kv_i32 w = sys->width();
@@ -78,12 +79,34 @@ static int wndproc(const kvui_msg_t *m) {
             sys->format(buf, sizeof(buf), "Clicks: %d", clicks);
             kvui_set_text(ID_L_COUNT, buf);
             kvui_api()->status(buf);
+            /* ABI 4: the caption follows the counter and the client area
+               is invalidated explicitly. Both pointers are null on
+               ABI-2/3 kernels, hence the guards. */
+            if (sys->set_title) {
+                sys->format(buf, sizeof(buf), "KVUI Demo - %d", clicks);
+                sys->set_title(buf);
+            }
+            if (sys->invalidate)
+                sys->invalidate(0, 0, sys->width(), sys->height());
             return 0;
         }
         if ((m->id == ID_BTN_SAY && m->code == KVUI_BN_CLICKED) ||
             (m->id == ID_ED_NAME && m->code == KVUI_EN_ENTER)) {
             say();
+            /* ABI 4: hourglass while "busy", arrow again on the timers
+               after half a second. */
+            if (sys->set_cursor) {
+                sys->set_cursor(KV_CURSOR_WAIT);
+                busy_until = sys->ticks() + sys->hz() / 2;
+            }
             return 0;
+        }
+        return 0;
+
+    case KVUI_MSG_TIMER:
+        if (busy_until && sys->ticks() >= busy_until) {
+            busy_until = 0;
+            if (sys->set_cursor) sys->set_cursor(KV_CURSOR_ARROW);
         }
         return 0;
 

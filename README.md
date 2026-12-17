@@ -501,10 +501,12 @@ An application is a `.kapp` file: a flat image with a 64-byte header that the
 kernel loads at a fixed address and whose `kapp_main()` function it calls. The
 program receives a versioned system-function table for drawing, keyboard, mouse,
 files, time and sound. ABI 3 appends `delta_ms()` for elapsed-millisecond,
-frame-rate-independent simulation: the non-canvas service count rises from 30 to
-31, and the full table has 33 function pointers (32 in ABI 2) when `width()` and
-`height()` are included. The new pointer is null for ABI-2 applications, so
-existing binaries continue to run unchanged.
+frame-rate-independent simulation, and ABI 4 appends `inset()`, `invalidate()`,
+`set_title()` and `set_cursor()` for window chrome, partial repaint, retitling
+and the arrow/wait cursor shapes. The full table now has 37 function pointers
+(33 in ABI 3, 32 in ABI 2) when `width()` and `height()` are included; each new
+pointer is null for applications built against the older ABI, so existing
+binaries continue to run unchanged.
 
 The quickest start is to embed a program into the boot image:
 

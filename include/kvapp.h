@@ -28,7 +28,12 @@ typedef signed   int       kv_i32;
 /* Interface version. The kernel refuses to start an application
    built for an incompatible version and says so explicitly. */
 #define KV_API_LEGACY_VERSION 2 /* retained so existing ABI-2 .kapp files still run */
-#define KV_API_VERSION        3
+#define KV_API_VERSION        4 /* ABI 4 appends inset/invalidate/set_title/set_cursor */
+
+/* Cursor shapes for kv_api_t::set_cursor (ABI 4). Unknown shapes fall back
+   to the arrow. */
+#define KV_CURSOR_ARROW 0
+#define KV_CURSOR_WAIT  1
 
 /* The .kapp file format */
 #define KAPP_MAGIC0 'K'
@@ -171,6 +176,21 @@ typedef struct kv_api {
     /* Elapsed milliseconds since the preceding on_tick callback. The value
        is capped at 250 ms after long pauses. Added in ABI 3; null in ABI 2. */
     kv_u32 (*delta_ms)(void);
+
+    /* ---- Added in ABI 4; null in ABI 2/3 binaries ---- */
+
+    /* Borders around the client area inside the window frame (the
+       AdjustWindowRectEx pattern): window size = client size + left + right
+       by client size + top + bottom. */
+    void (*inset)(kv_i32 *left, kv_i32 *top, kv_i32 *right, kv_i32 *bottom);
+    /* Ask for a repaint of a client-area region; coordinates are clipped
+       to the client rect. The window repaints every frame anyway while it
+       is visible — this marks what changed. */
+    void (*invalidate)(kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h);
+    /* Change the window title at run time (also updates the status line). */
+    void (*set_title)(const char *title);
+    /* Mouse cursor shape: KV_CURSOR_ARROW or KV_CURSOR_WAIT. */
+    void (*set_cursor)(kv_u32 shape);
 } kv_api_t;
 
 /* Picks a string according to the current system language. Requires the
