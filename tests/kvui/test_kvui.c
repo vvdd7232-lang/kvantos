@@ -8,14 +8,17 @@
 #include "kvui.h"
 #include "keymap.h"
 
-/* ---------- the ABI-4 append contract: old fields never move ---------- */
-_Static_assert(KV_API_VERSION == 4, "kvapp.h must advertise ABI 4");
+/* ---------- the append contract: old fields never move ---------- */
+_Static_assert(KV_API_VERSION == 5, "kvapp.h must advertise ABI 5");
 _Static_assert(offsetof(kv_api_t, api_version) == 0, "stable prefix");
 _Static_assert(offsetof(kv_api_t, delta_ms) < offsetof(kv_api_t, inset) &&
                offsetof(kv_api_t, inset) < offsetof(kv_api_t, invalidate) &&
                offsetof(kv_api_t, invalidate) < offsetof(kv_api_t, set_title) &&
-               offsetof(kv_api_t, set_title) < offsetof(kv_api_t, set_cursor),
-               "ABI 4 appends after ABI 3, in declaration order");
+               offsetof(kv_api_t, set_title) < offsetof(kv_api_t, set_cursor) &&
+               offsetof(kv_api_t, set_cursor) < offsetof(kv_api_t, create_window) &&
+               offsetof(kv_api_t, create_window) <
+                   offsetof(kv_api_t, destroy_window),
+               "ABI 4/5 fields append in declaration order");
 _Static_assert(KV_CURSOR_ARROW == 0 && KV_CURSOR_WAIT == 1,
                "cursor shape codes");
 
@@ -117,8 +120,24 @@ static int wndproc(const kvui_msg_t *m) {
     return 0;
 }
 
+static kv_app_t *app;
+
+/* Feed one kernel message into the queue-model window procedure —
+   the same events the shell posts as KV_MSG_*. */
+static void send_to(kv_u32 window, kv_u32 type, kv_u32 wparam,
+                    kv_i32 x, kv_i32 y) {
+    kv_msg_t m;
+    m.type = type; m.window = window; m.x = x; m.y = y;
+    m.wparam = wparam; m.lparam = 0;
+    assert(app && app->on_msg);
+    app->on_msg(&m);
+}
+
+static void send(kv_u32 type, kv_u32 wparam, kv_i32 x, kv_i32 y) {
+    send_to(0, type, wparam, x, y);
+}
+
 int main(void) {
-    kv_app_t *app;
     int i;
 
     api.api_version = KV_API_VERSION;
@@ -142,6 +161,9 @@ int main(void) {
     /* --- CREATE is synchronous inside kvui_init --- */
     app = kvui_init(&api, wndproc, "t", 0, 0);
     assert(app && nlog == 1 && log[0].msg == KVUI_MSG_CREATE);
+    /* queue model: on_msg is the single entry point, on_* stay null */
+    assert(app->on_msg && !app->on_open && !app->on_draw && !app->on_key &&
+           !app->on_click && !app->on_tick && !app->on_close);
     assert(app->width == 420 && app->height == 300);   /* 0 falls back */
     assert(strcmp(kvui_get_text(3), "ab") == 0);
     assert(kvui_get_text(99) == NULL);                 /* unknown id */
@@ -150,15 +172,15 @@ int main(void) {
 
     /* --- click a button: press only, BN_CLICKED --- */
     reset_log();
-    app->on_click(60, 30, 1);
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
     assert(log[0].id == 2 && log[0].code == KVUI_BN_CLICKED);
-    app->on_click(60, 30, 0);                          /* release: ignored */
+    send(KV_MSG_MOUSEDOWN, 0, 60, 30);                 /* release: ignored */
     assert(nlog == 1);
 
     /* --- typing edits the focused field, EN_CHANGE each key --- */
     reset_log();
-    app->on_key('x');
+    send(KV_MSG_KEYDOWN, 'x', 0, 0);
     assert(strcmp(kvui_get_text(3), "abx") == 0);
     assert(nlog == 2 && log[0].msg == KVUI_MSG_KEYDOWN && log[0].key == 'x');
     assert(log[1].msg == KVUI_MSG_COMMAND && log[1].id == 3);
@@ -166,21 +188,21 @@ int main(void) {
 
     /* --- End / Backspace over a UTF-8 tail --- */
     kvui_set_text(3, "a\xD0\xB1\xD0\xB2");             /* "aбв", 5 bytes */
-    app->on_key(KV_KEY_END);
-    app->on_key(KV_KEY_BKSP);
+    send(KV_MSG_KEYDOWN, KV_KEY_END, 0, 0);
+    send(KV_MSG_KEYDOWN, KV_KEY_BKSP, 0, 0);
     assert(strcmp(kvui_get_text(3), "a\xD0\xB1") == 0); /* whole "в" gone */
-    app->on_key(KV_KEY_BKSP);
+    send(KV_MSG_KEYDOWN, KV_KEY_BKSP, 0, 0);
     assert(strcmp(kvui_get_text(3), "a") == 0);
 
     /* --- Tab cycles focus between the two edits, wrapping --- */
-    app->on_key(KV_KEY_TAB);
+    send(KV_MSG_KEYDOWN, KV_KEY_TAB, 0, 0);
     assert(kvui_focus() == 4);
-    app->on_key(KV_KEY_TAB);
+    send(KV_MSG_KEYDOWN, KV_KEY_TAB, 0, 0);
     assert(kvui_focus() == 3);
 
     /* --- checkbox: toggle + BN_CLICKED --- */
     reset_log();
-    app->on_click(10, 145, 1);
+    send(KV_MSG_MOUSEDOWN, 1, 10, 145);
     assert(kvui_get_check(5) == 1);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
     assert(log[0].id == 5 && log[0].code == KVUI_BN_CLICKED);
@@ -189,33 +211,33 @@ int main(void) {
 
     /* --- labels are transparent; empty space reports LBUTTONDOWN --- */
     reset_log();
-    app->on_click(50, 5, 1);
+    send(KV_MSG_MOUSEDOWN, 1, 50, 5);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_LBUTTONDOWN);
     assert(log[0].x == 50 && log[0].y == 5);
     reset_log();
-    app->on_click(500, 500, 1);
+    send(KV_MSG_MOUSEDOWN, 1, 500, 500);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_LBUTTONDOWN);
 
     /* --- a disabled control swallows the press silently --- */
     reset_log();
-    app->on_click(60, 190, 1);
+    send(KV_MSG_MOUSEDOWN, 1, 60, 190);
     assert(nlog == 0);
 
     /* --- KEYDOWN: wndproc can eat the key, otherwise default runs --- */
     reset_log();
     consume_key = 1;
-    app->on_key('z');
+    send(KV_MSG_KEYDOWN, 'z', 0, 0);
     assert(strcmp(kvui_get_text(3), "a") == 0);        /* untouched */
     assert(nlog == 1 && log[0].msg == KVUI_MSG_KEYDOWN);
     consume_key = 0;
-    app->on_key('z');
+    send(KV_MSG_KEYDOWN, 'z', 0, 0);
     assert(strcmp(kvui_get_text(3), "az") == 0);
     assert(log[nlog - 1].msg == KVUI_MSG_COMMAND);
     assert(log[nlog - 1].code == KVUI_EN_CHANGE);
 
     /* --- Enter in an edit reports EN_ENTER --- */
     reset_log();
-    app->on_key(KV_KEY_ENTER);
+    send(KV_MSG_KEYDOWN, KV_KEY_ENTER, 0, 0);
     assert(last()->msg == KVUI_MSG_COMMAND && last()->id == 3);
     assert(last()->code == KVUI_EN_ENTER);
 
@@ -232,17 +254,17 @@ int main(void) {
     /* --- PAINT: wndproc paints first, then controls draw text --- */
     reset_log();
     n_texts = n_fill = n_rect = n_line = 0;
-    app->on_draw();
+    send(KV_MSG_PAINT, 0, 0, 0);
     assert(log[0].msg == KVUI_MSG_PAINT);
     assert(n_texts >= 5 && n_fill >= 5 && n_rect >= 5);
     assert(strcmp(texts[0], "title") == 0);             /* label first */
 
     /* --- TIMER carries delta_ms; CLOSE is delivered --- */
     reset_log();
-    app->on_tick();
+    send(KV_MSG_TICK, 16, 0, 0);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_TIMER && log[0].wparam == 16);
     reset_log();
-    app->on_close();
+    send(KV_MSG_CLOSE, 0, 0, 0);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_CLOSE);
 
     /* --- the key contract: raw keymap codes are ABI codes --- */
@@ -266,7 +288,7 @@ int main(void) {
 
     /* --- a translated arrow reaches the wndproc as an ABI key --- */
     reset_log();
-    app->on_key(KV_KEY_FROM_RAW(KEY_UP));
+    send(KV_MSG_KEYDOWN, KV_KEY_FROM_RAW(KEY_UP), 0, 0);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_KEYDOWN);
     assert(log[0].key == KV_KEY_UP);
 
@@ -275,6 +297,67 @@ int main(void) {
     assert(strcmp(kvui_get_text(1), "hello") == 0);
     kvui_set_text(99, "x");                             /* unknown: no-op */
     assert(kvui_get_text(99) == NULL);
+
+    /* --- modal dialog: begin centers a 260x140 frame at (80,80) --- */
+    reset_log();
+    assert(kvui_dialog_begin("About", 260, 140) == 1);
+    assert(kvui_dialog_active());
+    kvui_label(50, 10, 10, 230, 18, "modal layer");
+    kvui_button(51, 80, 100, 100, 26, "OK");
+    /* dialog coordinates are relative: the button lands at
+       (80+1+80, 80+1+20+100) = (161, 201) in client space */
+    send(KV_MSG_PAINT, 0, 0, 0);
+    assert(log[0].msg == KVUI_MSG_PAINT);
+    /* a press on the frozen main window (button "Push" at 60,30) is
+       swallowed: no command reaches the window procedure */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 0);
+    /* typing never reaches a stale main-layer focus: focus was reset
+       by begin, so the main edit keeps its text */
+    send(KV_MSG_KEYDOWN, 'q', 0, 0);
+    assert(strcmp(kvui_get_text(3), "az") == 0);        /* edit frozen */
+    /* a press inside the dialog hits its button */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 200, 210);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 51 && log[0].code == KVUI_BN_CLICKED);
+    /* a second dialog cannot start while one is open */
+    assert(kvui_dialog_begin("nested", 100, 80) == 0);
+    /* end reports the result, drops the dialog layer, restores input */
+    reset_log();
+    kvui_dialog_end(1);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DIALOG && log[0].code == 1);
+    assert(!kvui_dialog_active());
+    assert(kvui_get_text(50) == NULL && kvui_get_text(51) == NULL);
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
+    assert(log[0].id == 2);                             /* main is alive */
+
+    /* --- secondary window (ABI 5): PAINT reaches the procedure with
+       window set, but the control layer stays in the main window --- */
+    reset_log();
+    n_texts = n_fill = n_rect = n_line = 0;
+    send_to(1, KV_MSG_PAINT, 0, 0, 0);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_PAINT && log[0].window == 1);
+    assert(n_texts == 0 && n_fill == 0);      /* no controls painted */
+    /* clicks and keys in the secondary window never touch the main
+       controls: focus stays where it was, no command is produced */
+    reset_log();
+    send_to(1, KV_MSG_MOUSEDOWN, 1, 60, 30);  /* would hit "Push" at 0 */
+    assert(nlog == 0);
+    send_to(1, KV_MSG_KEYDOWN, 'z', 0, 0);
+    assert(strcmp(kvui_get_text(3), "az") == 0);       /* not typed */
+    /* the main window still reports normally */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND && log[0].id == 2);
+    /* closing the secondary window is announced as DESTROY */
+    reset_log();
+    send_to(1, KV_MSG_DESTROY, 0, 0, 0);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DESTROY &&
+           log[0].window == 1);
 
     (void)i;
     puts("kvui: CREATE/PAINT/KEYDOWN/COMMAND/LBUTTONDOWN/TIMER/CLOSE, "

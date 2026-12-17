@@ -45,7 +45,9 @@ enum {
     KVUI_MSG_COMMAND = 4,   /* control notification: id + code              */
     KVUI_MSG_LBUTTONDOWN = 5, /* x, y of a press that hit no control        */
     KVUI_MSG_CLOSE = 6,     /* the window is closing                        */
-    KVUI_MSG_TIMER = 7      /* wparam = delta_ms since the previous tick    */
+    KVUI_MSG_TIMER = 7,     /* wparam = delta_ms since the previous tick    */
+    KVUI_MSG_DIALOG = 8,    /* code = result given to kvui_dialog_end()     */
+    KVUI_MSG_DESTROY = 9    /* a secondary window was closed (window)       */
 };
 
 /* KVUI_MSG_COMMAND codes */
@@ -64,6 +66,11 @@ typedef struct kvui_msg {
     int key;                /* KVUI_MSG_KEYDOWN                            */
     int x, y;               /* KVUI_MSG_LBUTTONDOWN: client coordinates    */
     int wparam, lparam;
+    /* Which window this message belongs to: 0 = the main window (the
+       only one kvui draws its controls into), 1.. = secondary windows
+       created with kv_api_t::create_window — kvui sends their PAINT
+       through to you without touching the control layer. */
+    int window;
 } kvui_msg_t;
 
 /* Return !=0 to consume a KVUI_MSG_KEYDOWN (kvui's own editing then
@@ -96,6 +103,19 @@ void kvui_checkbox(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
    are Latin-only (the kernel does not deliver Unicode to .kapp yet). */
 void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
                const char *text);
+
+/* ---------- modal dialog (analog of DialogBox) ----------
+   One modal dialog at a time. After begin() every control the
+   application creates belongs to the dialog (coordinates are relative
+   to its client area), input reaches only that layer — clicks outside
+   and keys for the frozen main window are swallowed — and the main
+   window stops reacting until kvui_dialog_end(result). The result
+   arrives as KVUI_MSG_DIALOG (code = result). Returns 1, or 0 when a
+   dialog is already open. */
+
+int  kvui_dialog_begin(const char *title, kv_i32 w, kv_i32 h);
+void kvui_dialog_end(int result);
+int  kvui_dialog_active(void);
 
 /* ---------- state ----------
    Accessors return/accept 0 or NULL for unknown ids (never crash). */

@@ -8,6 +8,7 @@
 #define KVUI_MAX_CTRLS 32
 #define KVUI_TEXT_MAX  128   /* bytes incl. the terminating zero */
 #define KVUI_EDIT_PAD  4     /* text inset on both sides of an edit */
+#define KVUI_DLG_CAP   20    /* modal dialog caption height        */
 
 enum { KVUI_NONE = 0, KVUI_LABEL, KVUI_BUTTON, KVUI_EDIT, KVUI_CHECKBOX };
 
@@ -18,6 +19,7 @@ typedef struct {
     int     enabled;
     int     checked;         /* KVUI_CHECKBOX                      */
     int     caret;           /* KVUI_EDIT: byte offset in text     */
+    int     layer;           /* 0 = main window, 1 = modal dialog  */
     char    text[KVUI_TEXT_MAX];
 } kvui_ctrl_t;
 
@@ -30,6 +32,12 @@ static struct {
     kv_app_t          app;
     kv_u32 col_face, col_face_dis, col_border, col_border_dis;
     kv_u32 col_text, col_text_dis, col_edit_bg, col_accent;
+    /* modal dialog (one at a time): frozen main layer below this one */
+    int     dlg_active;
+    kv_i32  dlg_x, dlg_y, dlg_w, dlg_h;   /* frame in client coords */
+    char    dlg_title[48];
+    int     dlg_saved_focus;
+    int     cur_window;     /* kv_msg_t.window of the message in flight */
 } g;
 
 /* ---------- small helpers (no libc: everything goes through api) ---------- */
@@ -38,6 +46,7 @@ static int kvui_send(int msg, int id, int code, int key, int x, int y) {
     kvui_msg_t m;
     m.msg = msg; m.id = id; m.code = code; m.key = key;
     m.x = x; m.y = y; m.wparam = 0; m.lparam = 0;
+    m.window = g.cur_window;
     return g.wndproc ? g.wndproc(&m) : 0;
 }
 
@@ -115,12 +124,14 @@ static void edit_delete(kvui_ctrl_t *e) {
 }
 
 /* Tab: first enabled edit after the focused one, wrapping; with no
-   focus, the first enabled edit. */
+   focus, the first enabled edit. A modal dialog only cycles inside
+   its own layer — the frozen main window never takes focus back. */
 static void cycle_focus(void) {
     int i, start = g.focus;
     if (g.n == 0) return;
     for (i = 0; i < g.n; i++) {
         int idx = (start + 1 + i) % g.n;
+        if (g.dlg_active && g.c[idx].layer == 0) continue;
         if (g.c[idx].kind == KVUI_EDIT && g.c[idx].enabled) {
             g.focus = idx;
             return;
@@ -130,12 +141,21 @@ static void cycle_focus(void) {
 
 /* ---------- the kv_app_t handlers ---------- */
 
-static void ui_draw(void) {
-    int i;
-    kvui_send(KVUI_MSG_PAINT, 0, 0, 0, 0, 0);
-    for (i = 0; i < g.n; i++) {
-        kvui_ctrl_t *c = &g.c[i];
-        int focused = (i == g.focus);
+/* The modal dialog's own frame: face, border, caption — drawn between
+   the frozen main layer and the dialog's controls. */
+static void draw_dialog_frame(void) {
+    kv_i32 x = g.dlg_x, y = g.dlg_y, w = g.dlg_w, h = g.dlg_h;
+    g.api->fill(x, y, w, h, g.col_face_dis);
+    g.api->rect(x, y, w, h, g.col_border);
+    g.api->fill(x + 1, y + 1, w - 2, KVUI_DLG_CAP, g.col_face);
+    g.api->line(x + 1, y + 1 + KVUI_DLG_CAP, x + w - 2,
+                y + 1 + KVUI_DLG_CAP, g.col_border);
+    g.api->text(x + 6, y + 1 + (KVUI_DLG_CAP - KV_CHAR_H) / 2,
+                g.dlg_title, g.col_text, 0xFFFFFFFFu);
+}
+
+static void draw_one(const kvui_ctrl_t *c, int focused) {
+    {
         kv_u32 fg = c->enabled ? g.col_text : g.col_text_dis;
         if (c->kind == KVUI_LABEL) {
             g.api->text(c->x, c->y + (c->h - KV_CHAR_H) / 2, c->text,
@@ -189,12 +209,35 @@ static void ui_draw(void) {
     }
 }
 
+static void ui_draw(void) {
+    int i;
+    kvui_send(KVUI_MSG_PAINT, 0, 0, 0, 0, 0);
+    /* Secondary windows (ABI 5): the window procedure paints them
+       itself — the control layer belongs to the main window only. */
+    if (g.cur_window) return;
+    for (i = 0; i < g.n; i++)
+        if (g.c[i].layer == 0)
+            draw_one(&g.c[i], i == g.focus);
+    if (g.dlg_active) {
+        draw_dialog_frame();
+        for (i = 0; i < g.n; i++)
+            if (g.c[i].layer == 1)
+                draw_one(&g.c[i], i == g.focus);
+    }
+}
+
 static void ui_key(kv_i32 key) {
     kvui_ctrl_t *e;
     if (kvui_send(KVUI_MSG_KEYDOWN, 0, 0, (int)key, 0, 0)) return;
+    /* a secondary window has no control layer: never type into the
+       main window's focused edit from another window's keys */
+    if (g.cur_window) return;
     if (key == KV_KEY_TAB) { cycle_focus(); return; }
     if (g.focus < 0) return;
     e = &g.c[g.focus];
+    /* modal: a main-layer edit may hold a stale focus — never type
+       into the frozen window */
+    if (g.dlg_active && e->layer == 0) return;
     if (e->kind != KVUI_EDIT || !e->enabled) return;
     if (key >= 32 && key < 127) { edit_insert(e, (char)key); return; }
     switch (key) {
@@ -211,11 +254,15 @@ static void ui_key(kv_i32 key) {
     }
 }
 
-static void ui_click(kv_i32 x, kv_i32 y, kv_i32 button) {
+static void ui_click(kv_i32 x, kv_i32 y, int button) {
     int i;
     if (button != 1) return;               /* only the left button exists */
+    /* clicks in a secondary window never hit the main window's
+       controls — their coordinates belong to another client area */
+    if (g.cur_window) return;
     for (i = g.n - 1; i >= 0; i--) {       /* topmost control first       */
         kvui_ctrl_t *c = &g.c[i];
+        if (g.dlg_active && c->layer == 0) continue; /* frozen main layer */
         if (x < c->x || y < c->y || x >= c->x + c->w || y >= c->y + c->h)
             continue;
         if (c->kind == KVUI_LABEL) continue;   /* labels are transparent */
@@ -239,6 +286,9 @@ static void ui_click(kv_i32 x, kv_i32 y, kv_i32 button) {
             return;
         }
     }
+    /* modal: a press outside the dialog is swallowed — the frozen
+       main window must not see it either */
+    if (g.dlg_active) return;
     kvui_send(KVUI_MSG_LBUTTONDOWN, 0, 0, 0, (int)x, (int)y);
 }
 
@@ -248,11 +298,32 @@ static void ui_tick(void) {
     m.x = 0; m.y = 0;
     m.wparam = (int)(g.api->delta_ms ? g.api->delta_ms() : 0);
     m.lparam = 0;
+    m.window = 0;                   /* the main window owns the timer */
     if (g.wndproc) g.wndproc(&m);
 }
 
 static void ui_close(void) {
     kvui_send(KVUI_MSG_CLOSE, 0, 0, 0, 0, 0);
+}
+
+/* The kv_app_t window procedure: the kernel's queue model (KV_MSG_*)
+   feeds the existing kvui handlers one event at a time, exactly like
+   the classic on_* callbacks did — this is the single entry point a
+   modal dialog layer will intercept. */
+static int ui_msg(const kv_msg_t *m) {
+    if (!m) return 0;
+    g.cur_window = (int)m->window;  /* stamped into every kvui_msg_t */
+    switch (m->type) {
+    case KV_MSG_PAINT:     ui_draw(); return 0;
+    case KV_MSG_TICK:      ui_tick(); return 0;
+    case KV_MSG_KEYDOWN:   ui_key((kv_i32)m->wparam); return 0;
+    case KV_MSG_MOUSEDOWN: ui_click(m->x, m->y, (kv_i32)m->wparam); return 0;
+    case KV_MSG_CLOSE:     ui_close(); return 0;
+    case KV_MSG_DESTROY:   kvui_send(KVUI_MSG_DESTROY, 0, 0, 0, 0, 0);
+                           return 0;
+    case KV_MSG_OPEN:      return 0;  /* CREATE was sent in kvui_init */
+    default:               return 0;
+    }
 }
 
 /* ---------- controls ---------- */
@@ -274,8 +345,16 @@ static kvui_ctrl_t *add(int kind, int id, kv_i32 x, kv_i32 y,
     }
     c = &g.c[g.n++];
     c->kind = kind; c->id = id;
-    c->x = x; c->y = y; c->w = w; c->h = h;
     c->enabled = 1; c->checked = 0; c->caret = 0;
+    /* controls created while a modal dialog is open belong to it and
+       are positioned relative to its client area (Win32 dialog
+       coordinates: inside the frame, below the caption) */
+    c->layer = g.dlg_active ? 1 : 0;
+    if (g.dlg_active) {
+        x += g.dlg_x + 1;
+        y += g.dlg_y + 1 + KVUI_DLG_CAP;
+    }
+    c->x = x; c->y = y; c->w = w; c->h = h;
     copy_text(c->text, text);
     return c;
 }
@@ -302,6 +381,55 @@ void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
     if (!c) return;
     c->caret = (int)g.api->str_len(c->text);   /* caret starts at the end */
     if (g.focus < 0) g.focus = g.n - 1;        /* first edit takes focus  */
+}
+
+/* ---------- modal dialog (DialogBox analog) ---------- */
+
+int kvui_dialog_begin(const char *title, kv_i32 w, kv_i32 h) {
+    kv_i32 cw, ch;
+    if (g.dlg_active) return 0;            /* one modal dialog at a time */
+    if (w < 80) w = 80;
+    if (h < 60) h = 60;
+    cw = g.api->width();
+    ch = g.api->height();
+    g.dlg_x = (cw - w) / 2;
+    g.dlg_y = (ch - h) / 2;
+    if (g.dlg_x < 0) g.dlg_x = 0;
+    if (g.dlg_y < 0) g.dlg_y = 0;
+    g.dlg_w = w;
+    g.dlg_h = h;
+    /* copy_text() uses KVUI_TEXT_MAX — the title buffer is smaller */
+    g.dlg_title[0] = 0;
+    if (title) {
+        g.api->str_copy(g.dlg_title, title, sizeof(g.dlg_title));
+        g.dlg_title[sizeof(g.dlg_title) - 1] = 0;
+    }
+    g.dlg_saved_focus = g.focus;
+    g.dlg_active = 1;
+    g.focus = -1;                    /* the dialog picks its own focus */
+    return 1;
+}
+
+void kvui_dialog_end(int result) {
+    int i, keep = 0;
+    if (!g.dlg_active) return;
+    /* drop the dialog's controls, preserving the main layer order
+       (main controls always precede dialog ones, but stay general) */
+    for (i = 0; i < g.n; i++) {
+        if (g.c[i].layer == 0) {
+            if (keep != i) g.c[keep] = g.c[i];
+            keep++;
+        }
+    }
+    g.n = keep;
+    g.dlg_active = 0;
+    g.focus = (g.dlg_saved_focus >= 0 && g.dlg_saved_focus < g.n)
+                  ? g.dlg_saved_focus : -1;
+    kvui_send(KVUI_MSG_DIALOG, 0, result, 0, 0, 0);
+}
+
+int kvui_dialog_active(void) {
+    return g.dlg_active;
 }
 
 /* ---------- state ---------- */
@@ -364,6 +492,8 @@ kv_app_t *kvui_init(const kv_api_t *api, kvui_wndproc_t wndproc,
     g.wndproc = wndproc;
     g.n = 0;
     g.focus = -1;
+    g.dlg_active = 0;
+    g.cur_window = 0;
     for (i = 0; i < KVUI_MAX_CTRLS; i++) g.c[i].kind = KVUI_NONE;
     g.col_face       = api->rgb(234, 240, 246);   /* field alt    */
     g.col_face_dis   = api->rgb(244, 247, 250);   /* window bg    */
@@ -376,12 +506,15 @@ kv_app_t *kvui_init(const kv_api_t *api, kvui_wndproc_t wndproc,
     g.app.title  = title;
     g.app.width  = width  > 0 ? width  : 420;
     g.app.height = height > 0 ? height : 300;
-    g.app.on_open  = 0;          /* CREATE is sent right below, once */
-    g.app.on_draw  = ui_draw;
-    g.app.on_key   = ui_key;
-    g.app.on_click = ui_click;
-    g.app.on_tick  = ui_tick;
-    g.app.on_close = ui_close;
+    /* Queue model: the kernel dispatches KV_MSG_* to on_msg; the
+       classic on_* callbacks stay null so exactly one path runs. */
+    g.app.on_open  = 0;
+    g.app.on_draw  = 0;
+    g.app.on_key   = 0;
+    g.app.on_click = 0;
+    g.app.on_tick  = 0;
+    g.app.on_close = 0;
+    g.app.on_msg   = ui_msg;
     kvui_send(KVUI_MSG_CREATE, 0, 0, 0, 0, 0);
     return &g.app;
 }

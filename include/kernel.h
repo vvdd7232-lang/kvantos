@@ -311,11 +311,17 @@ const char *kapp_last_error(void);
 const char *kapp_status(void);
 i32         kapp_pref_w(void);
 i32         kapp_pref_h(void);
-void        kapp_draw(i32 x, i32 y, i32 w, i32 h);
+/* The window argument is the kv_msg_t.window handle: 0 = the main
+   window from kv_app_t, 1..MAX_WIN = secondary windows (ABI 5). */
+void        kapp_draw(i32 x, i32 y, i32 w, i32 h, int window);
 void        kapp_tick(i32 x, i32 y, i32 w, i32 h);
-void        kapp_key(int key, i32 x, i32 y, i32 w, i32 h);
-void        kapp_click(i32 mx, i32 my, int button, i32 x, i32 y, i32 w, i32 h);
-void        kapp_opened(i32 x, i32 y, i32 w, i32 h);
+void        kapp_key(int key, i32 x, i32 y, i32 w, i32 h, int window);
+void        kapp_click(i32 mx, i32 my, int button, i32 x, i32 y, i32 w, i32 h,
+                       int window);
+void        kapp_opened(i32 x, i32 y, i32 w, i32 h, int window);
+/* The shell closed a secondary window (its close button): report
+   KV_MSG_DESTROY so the application can forget it. */
+void        kapp_window_closed(int window);
 int         kapp_in_app(void);
 void        kapp_note_fault(const char *why);
 void        kapp_recover(const char *why);
@@ -327,6 +333,10 @@ void        gui_client_borders(i32 *left, i32 *top, i32 *right, i32 *bottom);
 void        gui_damage(i32 x, i32 y, i32 w, i32 h);
 void        gui_set_app_title(const char *t);
 void        gui_set_cursor(i32 shape);
+/* ABI 5: secondary windows of the running application. Returns the
+   handle (1..MAX_WIN) or 0 when no slot is free. */
+i32         gui_create_app_window(i32 w, i32 h, const char *title);
+void        gui_destroy_app_window(i32 window);
 
 /* ---------- multiboot ---------- */
 typedef struct {

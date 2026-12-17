@@ -23,6 +23,7 @@
  * ============================================================ */
 #include "kernel.h"
 #include "kvapp.h"
+#include "kmsg.h"
 #include "user_app.h"
 
 /* ---------- state of the loaded application ---------- */
@@ -338,6 +339,21 @@ static void api_set_title(const char *s) {
    arrow inside gui_set_cursor(). kapp_unload() restores the arrow. */
 static void api_set_cursor(kv_u32 shape) { gui_set_cursor((i32)shape); }
 
+/* --- ABI 5: several windows per application ------------------------ */
+
+/* A new secondary window, raised above the others; returns its handle
+   (1..MAX_WIN) or 0 when the window table is full. The main window
+   from kv_app_t keeps handle 0. */
+static kv_u32 api_create_window(kv_i32 w, kv_i32 h, const char *title) {
+    return (kv_u32)gui_create_app_window(w, h, title);
+}
+
+/* Close a secondary window; the shell reports KV_MSG_DESTROY for it.
+   Handle 0 (the main window) is refused — close the app instead. */
+static void api_destroy_window(kv_u32 window) {
+    if (window) gui_destroy_app_window((i32)window);
+}
+
 static kv_api_t api_table = {
     .api_version = KV_API_VERSION,
     .width = api_width,   .height = api_height,
@@ -359,6 +375,7 @@ static kv_api_t api_table = {
     .lang = api_lang, .delta_ms = api_delta_ms,
     .inset = api_inset, .invalidate = api_invalidate,
     .set_title = api_set_title, .set_cursor = api_set_cursor,
+    .create_window = api_create_window, .destroy_window = api_destroy_window,
 };
 
 /* ============================================================
@@ -429,23 +446,26 @@ static int check_header(const kapp_header_t *h, u32 filesize) {
     return 0;
 }
 
+static void kapp_send(kv_msg_t m);   /* defined with the dispatcher */
+
 void kapp_unload(void) {
     if (!loaded) return;
     if(isolated) {
         if(ku_app_live() && cl_w>0 && cl_h>0)ku_app_event(KS_EVENT_CLOSE,0,(u32)cl_w,(u32)cl_h,0,0,0,0);
         ku_app_unload();isolated=0;isolated_draw_id=isolated_rect_count=0;
     }
-    if (app && app->on_close && !app_faulted) {
+    if (app && !app_faulted) {
         int urc;
         GUARD_SET(&guard_buf, urc);
         if (urc == 0) {
             in_app = 1;
-            app->on_close();
+            kapp_send((kv_msg_t){ .type = KV_MSG_CLOSE });
             in_app = 0;
         }
     }
     loaded = 0;
     app = NULL;
+    kmsg_reset();            /* never leak messages into the next app */
     app_file[0] = 0;
     app_status[0] = 0;
     app_delta_time_ms = 0;
@@ -570,6 +590,8 @@ int kapp_load(const char *filename) {
     api_table.invalidate = hdr.api_version >= 4 ? api_invalidate : NULL;
     api_table.set_title = hdr.api_version >= 4 ? api_set_title : NULL;
     api_table.set_cursor = hdr.api_version >= 4 ? api_set_cursor : NULL;
+    api_table.create_window = hdr.api_version >= 5 ? api_create_window : NULL;
+    api_table.destroy_window = hdr.api_version >= 5 ? api_destroy_window : NULL;
     app_delta_time_ms = 0;
     app_tick_started = 0;
 
@@ -662,7 +684,52 @@ static void isolated_pump(u32 type,i32 x,i32 y,i32 w,i32 h,i32 mx,i32 my,i32 key
         kapp_unload();
     }
 }
-void kapp_draw(i32 x, i32 y, i32 w, i32 h) {
+/* ============================================================
+ *  Message dispatch (kv_app_t::on_msg queue model)
+ *
+ *  Every shell event becomes one kv_msg_t, is posted to the kmsg
+ *  ring and dispatched in order: to on_msg when the application
+ *  uses the queue model, otherwise to the classic ABI-2/3 on_*
+ *  callbacks — same events, same order, one dispatch per event.
+ * ============================================================ */
+static int kq_pumping;
+
+static void dispatch_msg(const kv_msg_t *m) {
+    if (!app || !m) return;
+    if (app->on_msg) { app->on_msg(m); return; }
+    switch (m->type) {
+    case KV_MSG_OPEN:      if (app->on_open) app->on_open(); break;
+    case KV_MSG_PAINT:     if (app->on_draw) app->on_draw(); break;
+    case KV_MSG_TICK:      if (app->on_tick) app->on_tick(); break;
+    case KV_MSG_KEYDOWN:   if (app->on_key)   app->on_key((kv_i32)m->wparam); break;
+    case KV_MSG_MOUSEDOWN: if (app->on_click) app->on_click(m->x, m->y,
+                                                            (kv_i32)m->wparam); break;
+    case KV_MSG_CLOSE:     if (app->on_close) app->on_close(); break;
+    default: break;
+    }
+}
+
+/* Drain the ring until empty. Re-entry (a handler triggering another
+   send) is left to the outermost pump, so dispatch never recurses. */
+static void kapp_pump(void) {
+    if (kq_pumping) return;
+    kq_pumping = 1;
+    for (;;) {
+        kv_msg_t m;
+        if (!loaded || !app || !kmsg_pop(&m)) break;
+        dispatch_msg(&m);
+    }
+    kq_pumping = 0;
+}
+
+/* Queue one event and dispatch it now. A full ring (never expected:
+   KMSG_Q_CAP is 32) dispatches directly rather than dropping input. */
+static void kapp_send(kv_msg_t m) {
+    if (kmsg_post(&m)) kapp_pump();
+    else dispatch_msg(&m);
+}
+
+void kapp_draw(i32 x, i32 y, i32 w, i32 h, int window) {
     if(isolated) {
         isolated_pump(KS_EVENT_DRAW,x,y,w,h,0,0,0,0);
         if(isolated && loaded)for(u32 i=0;i<isolated_rect_count;i++) {
@@ -692,7 +759,7 @@ void kapp_draw(i32 x, i32 y, i32 w, i32 h) {
         return;
     }
     if (!enter(x, y, w, h)) return;
-    if (app->on_draw) app->on_draw();
+    kapp_send((kv_msg_t){ .type = KV_MSG_PAINT, .window = (kv_u32)window });
     leave();
 }
 
@@ -702,31 +769,40 @@ void kapp_tick(i32 x, i32 y, i32 w, i32 h) {
 
     sample_delta();
 
-    if (app->on_tick) app->on_tick();
+    kapp_send((kv_msg_t){ .type = KV_MSG_TICK, .wparam = app_delta_time_ms });
     leave();
 }
 
-void kapp_key(int key, i32 x, i32 y, i32 w, i32 h) {
+void kapp_key(int key, i32 x, i32 y, i32 w, i32 h, int window) {
     /* The keymap delivers special keys as byte codes 0x81..0x9F; the
        KvApp ABI promises values above 255 (kvapp.h). Translate once,
        up front, so both the ring0 and the isolated path see ABI keys. */
     key = KV_KEY_FROM_RAW(key);
     if(isolated) {isolated_pump(KS_EVENT_KEY,x,y,w,h,0,0,key,0);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_key) app->on_key(key);
+    kapp_send((kv_msg_t){ .type = KV_MSG_KEYDOWN, .window = (kv_u32)window,
+                          .wparam = (kv_u32)key });
     leave();
 }
 
-void kapp_click(i32 mx, i32 my, int button, i32 x, i32 y, i32 w, i32 h) {
+void kapp_click(i32 mx, i32 my, int button, i32 x, i32 y, i32 w, i32 h,
+                int window) {
     if(isolated) {isolated_pump(KS_EVENT_CLICK,x,y,w,h,mx,my,0,button);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_click) app->on_click(mx, my, button);
+    kapp_send((kv_msg_t){ .type = KV_MSG_MOUSEDOWN, .window = (kv_u32)window,
+                          .x = mx, .y = my, .wparam = (kv_u32)button });
     leave();
 }
 
-void kapp_opened(i32 x, i32 y, i32 w, i32 h) {
+void kapp_opened(i32 x, i32 y, i32 w, i32 h, int window) {
     if(isolated) {isolated_pump(KS_EVENT_DRAW,x,y,w,h,0,0,0,0);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_open) app->on_open();
+    kapp_send((kv_msg_t){ .type = KV_MSG_OPEN, .window = (kv_u32)window });
     leave();
+}
+
+void kapp_window_closed(int window) {
+    if (isolated || !loaded || !app || window <= 0) return;
+    kapp_send((kv_msg_t){ .type = KV_MSG_DESTROY,
+                          .window = (kv_u32)window });
 }

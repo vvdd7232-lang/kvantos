@@ -13,12 +13,17 @@ enum {
     ID_BTN_SAY,
     ID_CK_UPPER,
     ID_L_KEY,
-    ID_L_HINT
+    ID_L_HINT,
+    ID_BTN_ABOUT,
+    ID_D_TEXT1 = 51,            /* modal dialog controls */
+    ID_D_TEXT2,
+    ID_D_OK
 };
 
 static const kv_api_t *sys;
 static int clicks;
 static kv_u32 busy_until;   /* WAIT cursor deadline, 0 = idle */
+static kv_u32 sec_win;      /* secondary window handle (ABI 5), 0 = none */
 
 static void paint_background(void) {
     kv_i32 w = sys->width();
@@ -67,9 +72,22 @@ static int wndproc(const kvui_msg_t *m) {
         kvui_label(ID_L_HINT, 10, 224, 400, 18,
                    KV_T(sys, "Tab switches fields, Enter says hello",
                             "Tab переключает поля, Enter здоровается"));
+        kvui_button(ID_BTN_ABOUT, 290, 164, 110, 22,
+                    KV_T(sys, "About", "О программе"));
         return 0;
 
     case KVUI_MSG_PAINT:
+        if (m->window) {
+            /* ABI 5: a secondary window — paint it ourselves; kvui
+               keeps its control layer in the main window only. */
+            kv_i32 w = sys->width(), h = sys->height();
+            sys->fill(0, 0, w, h, sys->rgb(250, 246, 238));
+            sys->text(12, 12, "KVUI secondary window",
+                      sys->rgb(34, 48, 65), 0xFFFFFFFFu);
+            sys->text(12, 34, "N = new, M = close",
+                      sys->rgb(86, 104, 123), 0xFFFFFFFFu);
+            return 0;
+        }
         paint_background();
         return 0;
 
@@ -88,6 +106,24 @@ static int wndproc(const kvui_msg_t *m) {
             }
             if (sys->invalidate)
                 sys->invalidate(0, 0, sys->width(), sys->height());
+            return 0;
+        }
+        if (m->id == ID_BTN_ABOUT && m->code == KVUI_BN_CLICKED) {
+            /* Win32 DialogBox analog: everything below belongs to the
+               modal layer until kvui_dialog_end() */
+            if (kvui_dialog_begin(KV_T(sys, "About", "О программе"),
+                                  260, 140)) {
+                kvui_label(ID_D_TEXT1, 12, 12, 230, 18,
+                           "KvantOS kvui - modal dialog");
+                kvui_label(ID_D_TEXT2, 12, 34, 230, 18,
+                           KV_T(sys, "The main window is frozen.",
+                                "Главное окно заморожено."));
+                kvui_button(ID_D_OK, 80, 100, 100, 26, "OK");
+            }
+            return 0;
+        }
+        if (m->id == ID_D_OK && m->code == KVUI_BN_CLICKED) {
+            kvui_dialog_end(0);
             return 0;
         }
         if ((m->id == ID_BTN_SAY && m->code == KVUI_BN_CLICKED) ||
@@ -110,10 +146,34 @@ static int wndproc(const kvui_msg_t *m) {
         }
         return 0;
 
+    case KVUI_MSG_DIALOG:
+        sys->format(buf, sizeof(buf), KV_T(sys, "Dialog closed: %d",
+                                            "Диалог закрыт: %d"), m->code);
+        kvui_api()->status(buf);
+        return 0;
+
     case KVUI_MSG_KEYDOWN:
+        /* ABI 5: N opens a secondary window, M closes it (keys arrive
+           for the window that has focus — only the main one creates) */
+        if (m->window == 0 && (m->key == 'N' || m->key == 'n')) {
+            if (sys->create_window && !sec_win)
+                sec_win = sys->create_window(280, 180, "kvui second");
+            return 1;
+        }
+        if ((m->key == 'M' || m->key == 'm') && sec_win) {
+            if (sys->destroy_window) sys->destroy_window(sec_win);
+            sec_win = 0;
+            return 1;
+        }
+        if (m->window) return 0;      /* secondary window: no main edits */
         sys->format(buf, sizeof(buf), "Key: 0x%x", m->key);
         kvui_set_text(ID_L_KEY, buf);
         return 0;   /* not consumed: kvui still edits the focused field */
+
+    case KVUI_MSG_DESTROY:
+        if (m->window && (kv_u32)m->window == sec_win) sec_win = 0;
+        kvui_api()->status("Window closed");
+        return 0;
 
     default:
         return 0;
