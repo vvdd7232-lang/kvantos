@@ -255,6 +255,23 @@ static void ui_close(void) {
     kvui_send(KVUI_MSG_CLOSE, 0, 0, 0, 0, 0);
 }
 
+/* The kv_app_t window procedure: the kernel's queue model (KV_MSG_*)
+   feeds the existing kvui handlers one event at a time, exactly like
+   the classic on_* callbacks did — this is the single entry point a
+   modal dialog layer will intercept. */
+static int ui_msg(const kv_msg_t *m) {
+    if (!m) return 0;
+    switch (m->type) {
+    case KV_MSG_PAINT:     ui_draw(); return 0;
+    case KV_MSG_TICK:      ui_tick(); return 0;
+    case KV_MSG_KEYDOWN:   ui_key((kv_i32)m->wparam); return 0;
+    case KV_MSG_MOUSEDOWN: ui_click(m->x, m->y, (kv_i32)m->wparam); return 0;
+    case KV_MSG_CLOSE:     ui_close(); return 0;
+    case KV_MSG_OPEN:      return 0;  /* CREATE was sent in kvui_init */
+    default:               return 0;
+    }
+}
+
 /* ---------- controls ---------- */
 
 static kvui_ctrl_t *add(int kind, int id, kv_i32 x, kv_i32 y,
@@ -376,12 +393,15 @@ kv_app_t *kvui_init(const kv_api_t *api, kvui_wndproc_t wndproc,
     g.app.title  = title;
     g.app.width  = width  > 0 ? width  : 420;
     g.app.height = height > 0 ? height : 300;
-    g.app.on_open  = 0;          /* CREATE is sent right below, once */
-    g.app.on_draw  = ui_draw;
-    g.app.on_key   = ui_key;
-    g.app.on_click = ui_click;
-    g.app.on_tick  = ui_tick;
-    g.app.on_close = ui_close;
+    /* Queue model: the kernel dispatches KV_MSG_* to on_msg; the
+       classic on_* callbacks stay null so exactly one path runs. */
+    g.app.on_open  = 0;
+    g.app.on_draw  = 0;
+    g.app.on_key   = 0;
+    g.app.on_click = 0;
+    g.app.on_tick  = 0;
+    g.app.on_close = 0;
+    g.app.on_msg   = ui_msg;
     kvui_send(KVUI_MSG_CREATE, 0, 0, 0, 0, 0);
     return &g.app;
 }

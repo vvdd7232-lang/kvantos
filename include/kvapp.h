@@ -1,5 +1,5 @@
 /* ============================================================
- *  KvantOS - application interface (KvApp ABI), version 3
+ *  KvantOS - application interface (KvApp ABI), version 4
  *
  *  This file is the only contract between the kernel and a program.
  *  Both the kernel and every application include it, so it holds
@@ -206,6 +206,30 @@ typedef struct kv_api {
  *
  *  Any handler may be left null when it is not needed.
  * ============================================================ */
+/* ============================================================
+ *  Messages (the queue model behind kv_app_t::on_msg)
+ *
+ *  The kernel posts each shell event as one kv_msg_t and dispatches
+ *  it through a queue, so handlers may post follow-up messages and a
+ *  modal dialog can intercept input without re-entering the shell.
+ * ============================================================ */
+enum {
+    KV_MSG_OPEN = 1,     /* the window was opened (was on_open)        */
+    KV_MSG_PAINT,        /* draw a frame           (was on_draw)       */
+    KV_MSG_TICK,         /* wparam = delta_ms      (was on_tick)       */
+    KV_MSG_KEYDOWN,      /* wparam = KV_KEY_*      (was on_key)        */
+    KV_MSG_MOUSEDOWN,    /* x, y, wparam = button  (was on_click)      */
+    KV_MSG_CLOSE         /* the window is closing  (was on_close)      */
+};
+
+typedef struct kv_msg {
+    kv_u32 type;         /* KV_MSG_*                                   */
+    kv_u32 window;       /* target window; 0 = the main window         */
+    kv_i32 x, y;         /* mouse position for KV_MSG_MOUSEDOWN        */
+    kv_u32 wparam;       /* type-specific: key / button / delta_ms     */
+    kv_u32 lparam;       /* reserved                                   */
+} kv_msg_t;
+
 typedef struct kv_app {
     const char *title;           /* window title                       */
     kv_i32      width, height;   /* desired client area size           */
@@ -216,6 +240,13 @@ typedef struct kv_app {
     void (*on_click)(kv_i32 x, kv_i32 y, kv_i32 button);  /* mouse click */
     void (*on_tick)(void);                       /* before draw; use delta_ms() for time-based updates */
     void (*on_close)(void);                      /* the window is closing  */
+
+    /* Message dispatch (KV_MSG_* above). When this pointer is set, the
+       kernel delivers every event here instead of the classic on_*
+       callbacks above — the queue-based model of Win32, where one
+       window procedure sees all messages. Appended after ABI 2/3
+       fields, so existing applications keep working unchanged. */
+    int  (*on_msg)(const kv_msg_t *m);           /* return 0; reserved    */
 } kv_app_t;
 
 /* The entry point every application must define */

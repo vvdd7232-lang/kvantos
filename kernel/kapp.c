@@ -23,6 +23,7 @@
  * ============================================================ */
 #include "kernel.h"
 #include "kvapp.h"
+#include "kmsg.h"
 #include "user_app.h"
 
 /* ---------- state of the loaded application ---------- */
@@ -429,23 +430,26 @@ static int check_header(const kapp_header_t *h, u32 filesize) {
     return 0;
 }
 
+static void kapp_send(kv_msg_t m);   /* defined with the dispatcher */
+
 void kapp_unload(void) {
     if (!loaded) return;
     if(isolated) {
         if(ku_app_live() && cl_w>0 && cl_h>0)ku_app_event(KS_EVENT_CLOSE,0,(u32)cl_w,(u32)cl_h,0,0,0,0);
         ku_app_unload();isolated=0;isolated_draw_id=isolated_rect_count=0;
     }
-    if (app && app->on_close && !app_faulted) {
+    if (app && !app_faulted) {
         int urc;
         GUARD_SET(&guard_buf, urc);
         if (urc == 0) {
             in_app = 1;
-            app->on_close();
+            kapp_send((kv_msg_t){ .type = KV_MSG_CLOSE });
             in_app = 0;
         }
     }
     loaded = 0;
     app = NULL;
+    kmsg_reset();            /* never leak messages into the next app */
     app_file[0] = 0;
     app_status[0] = 0;
     app_delta_time_ms = 0;
@@ -662,6 +666,51 @@ static void isolated_pump(u32 type,i32 x,i32 y,i32 w,i32 h,i32 mx,i32 my,i32 key
         kapp_unload();
     }
 }
+/* ============================================================
+ *  Message dispatch (kv_app_t::on_msg queue model)
+ *
+ *  Every shell event becomes one kv_msg_t, is posted to the kmsg
+ *  ring and dispatched in order: to on_msg when the application
+ *  uses the queue model, otherwise to the classic ABI-2/3 on_*
+ *  callbacks — same events, same order, one dispatch per event.
+ * ============================================================ */
+static int kq_pumping;
+
+static void dispatch_msg(const kv_msg_t *m) {
+    if (!app || !m) return;
+    if (app->on_msg) { app->on_msg(m); return; }
+    switch (m->type) {
+    case KV_MSG_OPEN:      if (app->on_open) app->on_open(); break;
+    case KV_MSG_PAINT:     if (app->on_draw) app->on_draw(); break;
+    case KV_MSG_TICK:      if (app->on_tick) app->on_tick(); break;
+    case KV_MSG_KEYDOWN:   if (app->on_key)   app->on_key((kv_i32)m->wparam); break;
+    case KV_MSG_MOUSEDOWN: if (app->on_click) app->on_click(m->x, m->y,
+                                                            (kv_i32)m->wparam); break;
+    case KV_MSG_CLOSE:     if (app->on_close) app->on_close(); break;
+    default: break;
+    }
+}
+
+/* Drain the ring until empty. Re-entry (a handler triggering another
+   send) is left to the outermost pump, so dispatch never recurses. */
+static void kapp_pump(void) {
+    if (kq_pumping) return;
+    kq_pumping = 1;
+    for (;;) {
+        kv_msg_t m;
+        if (!loaded || !app || !kmsg_pop(&m)) break;
+        dispatch_msg(&m);
+    }
+    kq_pumping = 0;
+}
+
+/* Queue one event and dispatch it now. A full ring (never expected:
+   KMSG_Q_CAP is 32) dispatches directly rather than dropping input. */
+static void kapp_send(kv_msg_t m) {
+    if (kmsg_post(&m)) kapp_pump();
+    else dispatch_msg(&m);
+}
+
 void kapp_draw(i32 x, i32 y, i32 w, i32 h) {
     if(isolated) {
         isolated_pump(KS_EVENT_DRAW,x,y,w,h,0,0,0,0);
@@ -692,7 +741,7 @@ void kapp_draw(i32 x, i32 y, i32 w, i32 h) {
         return;
     }
     if (!enter(x, y, w, h)) return;
-    if (app->on_draw) app->on_draw();
+    kapp_send((kv_msg_t){ .type = KV_MSG_PAINT });
     leave();
 }
 
@@ -702,7 +751,7 @@ void kapp_tick(i32 x, i32 y, i32 w, i32 h) {
 
     sample_delta();
 
-    if (app->on_tick) app->on_tick();
+    kapp_send((kv_msg_t){ .type = KV_MSG_TICK, .wparam = app_delta_time_ms });
     leave();
 }
 
@@ -713,20 +762,21 @@ void kapp_key(int key, i32 x, i32 y, i32 w, i32 h) {
     key = KV_KEY_FROM_RAW(key);
     if(isolated) {isolated_pump(KS_EVENT_KEY,x,y,w,h,0,0,key,0);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_key) app->on_key(key);
+    kapp_send((kv_msg_t){ .type = KV_MSG_KEYDOWN, .wparam = (kv_u32)key });
     leave();
 }
 
 void kapp_click(i32 mx, i32 my, int button, i32 x, i32 y, i32 w, i32 h) {
     if(isolated) {isolated_pump(KS_EVENT_CLICK,x,y,w,h,mx,my,0,button);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_click) app->on_click(mx, my, button);
+    kapp_send((kv_msg_t){ .type = KV_MSG_MOUSEDOWN,
+                          .x = mx, .y = my, .wparam = (kv_u32)button });
     leave();
 }
 
 void kapp_opened(i32 x, i32 y, i32 w, i32 h) {
     if(isolated) {isolated_pump(KS_EVENT_DRAW,x,y,w,h,0,0,0,0);return;}
     if (!enter(x, y, w, h)) return;
-    if (app->on_open) app->on_open();
+    kapp_send((kv_msg_t){ .type = KV_MSG_OPEN });
     leave();
 }
