@@ -39,7 +39,7 @@ for arch in (0,1):
         source=b'void draw(void){'+call+b';}'
         compile(source,good=False)
         assert b'unavailable in isolated target' in lib.mcc_error()
-        assert struct.unpack_from('<I',compile(source,mode=0),8)[0]==4,'isolated failure poisoned legacy target'
+        assert struct.unpack_from('<I',compile(source,mode=0),8)[0]==5,'isolated failure poisoned legacy target'
     compile(b'void draw(void){int h;int m;int s;clock(&h,&m,&s);clock(0,0,0);}')
     compile(b'void draw(void){line(-100,10,200,10,1);file_list(0,0,0);}')
     for headers in (b'#include <kvui.h>\n',b'#include "kvtypes.h"\n#include "kvui.h"\n'*100):
@@ -56,5 +56,5 @@ for arch in (0,1):
     # Legacy public entry point must still force mode 0 after an isolated build.
     out=(C.c_ubyte*32768)();size=C.c_uint32()
     assert lib.mcc_compile(b'void draw(void){}',b'Old',out,len(out),C.byref(size))==0
-    assert struct.unpack_from('<HHI',bytes(out),4)==(1,64,4)
+    assert struct.unpack_from('<HHI',bytes(out),4)==(1,64,5)
     print('PASS isolated MCC', 'x64' if arch else 'i386',checks[0], 'target/layout/capacity/API rejection/reset checks; actual image validator PASS',flush=True)

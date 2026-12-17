@@ -46,7 +46,8 @@ enum {
     KVUI_MSG_LBUTTONDOWN = 5, /* x, y of a press that hit no control        */
     KVUI_MSG_CLOSE = 6,     /* the window is closing                        */
     KVUI_MSG_TIMER = 7,     /* wparam = delta_ms since the previous tick    */
-    KVUI_MSG_DIALOG = 8     /* code = result given to kvui_dialog_end()     */
+    KVUI_MSG_DIALOG = 8,    /* code = result given to kvui_dialog_end()     */
+    KVUI_MSG_DESTROY = 9    /* a secondary window was closed (window)       */
 };
 
 /* KVUI_MSG_COMMAND codes */
@@ -65,6 +66,11 @@ typedef struct kvui_msg {
     int key;                /* KVUI_MSG_KEYDOWN                            */
     int x, y;               /* KVUI_MSG_LBUTTONDOWN: client coordinates    */
     int wparam, lparam;
+    /* Which window this message belongs to: 0 = the main window (the
+       only one kvui draws its controls into), 1.. = secondary windows
+       created with kv_api_t::create_window — kvui sends their PAINT
+       through to you without touching the control layer. */
+    int window;
 } kvui_msg_t;
 
 /* Return !=0 to consume a KVUI_MSG_KEYDOWN (kvui's own editing then

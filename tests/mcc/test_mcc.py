@@ -32,7 +32,7 @@ def compile(source, good=True):
     assert rc == 0, (source,lib.mcc_error(),lib.mcc_error_line())
     blob=bytes(out[:n.value])
     magic,version,hs,abi,flags,base,entry,code,bss,name=struct.unpack('<4sHH6I32s',blob[:64])
-    assert (magic,version,hs,abi,flags,base,entry,bss)==(b'KAPP',1,64,4,257 if IS64 else 1,BASE,BASE,0)
+    assert (magic,version,hs,abi,flags,base,entry,bss)==(b'KAPP',1,64,5,257 if IS64 else 1,BASE,BASE,0)
     assert len(blob)==64+code
     return blob
 

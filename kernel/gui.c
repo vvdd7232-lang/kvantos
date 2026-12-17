@@ -26,6 +26,9 @@ typedef struct {
     i32  scroll;
     int  maximized;           /* fills the whole working desktop area */
     i32  saved_x, saved_y, saved_w, saved_h;  /* geometry before maximize */
+    int  kwin;                /* kv_msg_t.window handle: 0 = the main
+                                 application window, slot+1 = a secondary
+                                 window created via kv_api_t (ABI 5)     */
 } window_t;
 /* Windows-like window chrome: frame band for resize, and a floor so a
    window can never be dragged to an unusable size. */
@@ -405,7 +408,10 @@ static int win_open(const char *title, int app, i32 x, i32 y, i32 w, i32 h, u32 
 
 static void win_close(int id) {
     if (id < 0 || id >= MAX_WIN || !wins[id].used) return;
-    if (wins[id].app == APP_USER) kapp_unload();
+    if (wins[id].app == APP_USER) {
+        if (wins[id].kwin) kapp_window_closed(wins[id].kwin);
+        else kapp_unload();          /* the main window closes the app */
+    }
     if(wins[id].app==APP_FILES && fm_input_active())fm_input_cancel();
     if(wins[id].app==APP_STORE)store_format_confirm=0;
     hit_remove_window(id);
@@ -1449,13 +1455,14 @@ static void app_user(window_t *v, i32 cx, i32 cy, i32 cw) {
     i32 sh = 20;
     i32 uh = ch - sh;
     if (uh < 20) uh = ch;
+    if (v->kwin) { sh = 0; uh = ch; }   /* secondary windows: no status */
 
     /* The background is drawn by us: should the application forget to
        clear its canvas, the window would keep rubbish from the last
        frame. */
     fb_fill(cx, cy, cw, uh, C_WIN);
-    kapp_tick(cx, cy, cw, uh);
-    kapp_draw(cx, cy, cw, uh);
+    if (!v->kwin) kapp_tick(cx, cy, cw, uh);   /* one tick per frame */
+    kapp_draw(cx, cy, cw, uh, v->kwin);
 
     if (uh != ch) {
         fb_fill(cx, cy + uh, cw, sh, C_FIELD_ALT);
@@ -2335,11 +2342,53 @@ static int launch_user_app(const char *name, const char *message) {
     {
         window_t *v = &wins[id];
         strncpy(v->title, kapp_name(), sizeof(v->title) - 1);
+        v->kwin = 0;                     /* the main window keeps handle 0 */
         kapp_opened(v->x + 1, v->y + TITLE_H + 1,
-                    v->w - 2, v->h - TITLE_H - 22);
+                    v->w - 2, v->h - TITLE_H - 22, 0);
     }
     store_say(message);
     return 1;
+}
+
+/* ABI 5: a secondary window of the running application (kv_api_t::
+   create_window). The handle is the window slot + 1, so slot 0 can
+   never be confused with the main window's handle 0. Returns 0 when
+   the window table is full or no application is running. */
+i32 gui_create_app_window(i32 w, i32 h, const char *title) {
+    int i, id;
+    if (!kapp_loaded()) return 0;
+    for (i = 0; i < MAX_WIN; i++)
+        if (!wins[i].used) break;
+    if (i >= MAX_WIN) return 0;
+    if (w < MIN_WIN_W) w = MIN_WIN_W;
+    if (h < MIN_WIN_H) h = MIN_WIN_H;
+    if (w > (i32)scr_w - 20) w = (i32)scr_w - 20;
+    if (h > (i32)scr_h - PANEL_H - 16) h = (i32)scr_h - PANEL_H - 16;
+    {
+        i32 x = 230 + (i % 4) * 36;      /* cascade off the main window */
+        i32 y = 85 + (i % 4) * 30;
+        if (x + w > (i32)scr_w) x = (i32)scr_w - w - 10;
+        if (y + h > (i32)scr_h - PANEL_H) y = (i32)scr_h - PANEL_H - h - 8;
+        id = win_open(title && title[0] ? title : "Window",
+                      APP_USER, x, y, w, h, C_TITLE);
+    }
+    if (id < 0) return 0;
+    wins[id].kwin = id + 1;
+    kapp_opened(wins[id].x + 1, wins[id].y + TITLE_H + 1,
+                wins[id].w - 2, wins[id].h - TITLE_H - 2, id + 1);
+    return id + 1;
+}
+
+/* kv_api_t::destroy_window: close a secondary window by handle. The
+   close button and this call share win_close(), so the application
+   sees KV_MSG_DESTROY either way. */
+void gui_destroy_app_window(i32 window) {
+    int i;
+    if (window <= 0 || window > MAX_WIN) return;
+    i = window - 1;
+    if (!wins[i].used || wins[i].app != APP_USER || wins[i].kwin != window)
+        return;
+    win_close(i);
 }
 
 /* The same source can be built without a disk; Program Manager sees the
@@ -2807,9 +2856,10 @@ static void handle_click(i32 mx, i32 my, int pressed) {
         /* A click inside an application window is handed to the program itself */
         if (v->app == APP_USER && kapp_loaded()) {
             i32 ux = v->x + 1, uy = v->y + TITLE_H + 1;
-            i32 uw = v->w - 2, uh = v->h - TITLE_H - 2 - 20;
+            i32 uw = v->w - 2;
+            i32 uh = v->h - TITLE_H - 2 - (v->kwin ? 0 : 20);
             if (mx >= ux && mx < ux + uw && my >= uy && my < uy + uh)
-                kapp_click(mx - ux, my - uy, 1, ux, uy, uw, uh);
+                kapp_click(mx - ux, my - uy, 1, ux, uy, uw, uh, v->kwin);
             return;
         }
 
@@ -2940,8 +2990,8 @@ static void handle_key(kbd_event_t event) {
        impossible to leave. */
     if (top >= 0 && wins[top].app == APP_USER && kapp_loaded() && c != 27) {
         window_t *v = &wins[top];
-        kapp_key(c, v->x + 1, v->y + TITLE_H + 1,
-                 v->w - 2, v->h - TITLE_H - 2 - 20);
+        kapp_key(c, v->x + 1, v->y + TITLE_H + 1, v->w - 2,
+                 v->h - TITLE_H - 2 - (v->kwin ? 0 : 20), v->kwin);
         return;
     }
 

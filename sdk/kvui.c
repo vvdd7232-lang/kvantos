@@ -37,6 +37,7 @@ static struct {
     kv_i32  dlg_x, dlg_y, dlg_w, dlg_h;   /* frame in client coords */
     char    dlg_title[48];
     int     dlg_saved_focus;
+    int     cur_window;     /* kv_msg_t.window of the message in flight */
 } g;
 
 /* ---------- small helpers (no libc: everything goes through api) ---------- */
@@ -45,6 +46,7 @@ static int kvui_send(int msg, int id, int code, int key, int x, int y) {
     kvui_msg_t m;
     m.msg = msg; m.id = id; m.code = code; m.key = key;
     m.x = x; m.y = y; m.wparam = 0; m.lparam = 0;
+    m.window = g.cur_window;
     return g.wndproc ? g.wndproc(&m) : 0;
 }
 
@@ -210,6 +212,9 @@ static void draw_one(const kvui_ctrl_t *c, int focused) {
 static void ui_draw(void) {
     int i;
     kvui_send(KVUI_MSG_PAINT, 0, 0, 0, 0, 0);
+    /* Secondary windows (ABI 5): the window procedure paints them
+       itself — the control layer belongs to the main window only. */
+    if (g.cur_window) return;
     for (i = 0; i < g.n; i++)
         if (g.c[i].layer == 0)
             draw_one(&g.c[i], i == g.focus);
@@ -224,6 +229,9 @@ static void ui_draw(void) {
 static void ui_key(kv_i32 key) {
     kvui_ctrl_t *e;
     if (kvui_send(KVUI_MSG_KEYDOWN, 0, 0, (int)key, 0, 0)) return;
+    /* a secondary window has no control layer: never type into the
+       main window's focused edit from another window's keys */
+    if (g.cur_window) return;
     if (key == KV_KEY_TAB) { cycle_focus(); return; }
     if (g.focus < 0) return;
     e = &g.c[g.focus];
@@ -249,6 +257,9 @@ static void ui_key(kv_i32 key) {
 static void ui_click(kv_i32 x, kv_i32 y, int button) {
     int i;
     if (button != 1) return;               /* only the left button exists */
+    /* clicks in a secondary window never hit the main window's
+       controls — their coordinates belong to another client area */
+    if (g.cur_window) return;
     for (i = g.n - 1; i >= 0; i--) {       /* topmost control first       */
         kvui_ctrl_t *c = &g.c[i];
         if (g.dlg_active && c->layer == 0) continue; /* frozen main layer */
@@ -287,6 +298,7 @@ static void ui_tick(void) {
     m.x = 0; m.y = 0;
     m.wparam = (int)(g.api->delta_ms ? g.api->delta_ms() : 0);
     m.lparam = 0;
+    m.window = 0;                   /* the main window owns the timer */
     if (g.wndproc) g.wndproc(&m);
 }
 
@@ -300,12 +312,15 @@ static void ui_close(void) {
    modal dialog layer will intercept. */
 static int ui_msg(const kv_msg_t *m) {
     if (!m) return 0;
+    g.cur_window = (int)m->window;  /* stamped into every kvui_msg_t */
     switch (m->type) {
     case KV_MSG_PAINT:     ui_draw(); return 0;
     case KV_MSG_TICK:      ui_tick(); return 0;
     case KV_MSG_KEYDOWN:   ui_key((kv_i32)m->wparam); return 0;
     case KV_MSG_MOUSEDOWN: ui_click(m->x, m->y, (kv_i32)m->wparam); return 0;
     case KV_MSG_CLOSE:     ui_close(); return 0;
+    case KV_MSG_DESTROY:   kvui_send(KVUI_MSG_DESTROY, 0, 0, 0, 0, 0);
+                           return 0;
     case KV_MSG_OPEN:      return 0;  /* CREATE was sent in kvui_init */
     default:               return 0;
     }
@@ -477,6 +492,8 @@ kv_app_t *kvui_init(const kv_api_t *api, kvui_wndproc_t wndproc,
     g.wndproc = wndproc;
     g.n = 0;
     g.focus = -1;
+    g.dlg_active = 0;
+    g.cur_window = 0;
     for (i = 0; i < KVUI_MAX_CTRLS; i++) g.c[i].kind = KVUI_NONE;
     g.col_face       = api->rgb(234, 240, 246);   /* field alt    */
     g.col_face_dis   = api->rgb(244, 247, 250);   /* window bg    */

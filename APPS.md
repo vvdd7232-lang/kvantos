@@ -2,7 +2,7 @@
 
 *Read this in [Русский](APPS.ru.md).*
 
-Interface version: **KvApp ABI 4** (the kernel also runs existing ABI-2 and ABI-3 applications)
+Interface version: **KvApp ABI 5** (the kernel also runs existing ABI-2 through ABI-4 applications)
 File format: **`.kapp`**, version 1
 
 This is an exhaustive description of how KvantOS applications are built and how
@@ -168,8 +168,8 @@ Limits:
 
 * code + bss must not exceed **2 MiB**;
 * the entry point must fall inside the image;
-* the kernel accepts ABI 2 through ABI 4; other `api_version` values are refused
-  with a clear diagnostic. ABI 2 and ABI 3 remain supported for existing
+* the kernel accepts ABI 2 through ABI 5; other `api_version` values are refused
+  with a clear diagnostic. ABI 2 through ABI 4 remain supported for existing
   applications.
 
 The header is produced by `sdk/mkkapp.py` — you never assemble it by hand.
@@ -307,6 +307,21 @@ For an application built against ABI 2 or 3 the kernel keeps null in these
 slots (exactly as `delta_ms` is null on ABI 2), so check `api->api_version >= 4`
 — or the pointer itself — before calling if your code must run against older
 tables.
+
+### Secondary windows (ABI 5)
+
+ABI 5 lets one application own several windows:
+
+| Function | Description |
+|---|---|
+| `kv_u32 create_window(w, h, title)` | Open a secondary window (minimum 240×160) and return its handle, or 0 when the window table is full. The main window from `kv_app_t` keeps handle 0 |
+| `void destroy_window(window)` | Close a secondary window by handle; handle 0 is refused (close the application instead) |
+
+Events carry the target window in `kv_msg_t.window`: `KV_MSG_PAINT` for a
+secondary window means "paint that window yourself" (kvui keeps its control
+layer in the main window only), and `KV_MSG_DESTROY` announces that the user
+closed one of the secondary windows with its close button. `KV_API_VERSION`
+is 5; the two pointers are null for ABI-2..4 tables.
 
 ### Strings and memory
 

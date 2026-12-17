@@ -1,5 +1,5 @@
 /* ============================================================
- *  KvantOS - application interface (KvApp ABI), version 4
+ *  KvantOS - application interface (KvApp ABI), version 5
  *
  *  This file is the only contract between the kernel and a program.
  *  Both the kernel and every application include it, so it holds
@@ -28,7 +28,7 @@ typedef signed   int       kv_i32;
 /* Interface version. The kernel refuses to start an application
    built for an incompatible version and says so explicitly. */
 #define KV_API_LEGACY_VERSION 2 /* retained so existing ABI-2 .kapp files still run */
-#define KV_API_VERSION        4 /* ABI 4 appends inset/invalidate/set_title/set_cursor */
+#define KV_API_VERSION        5 /* ABI 5 appends create_window/destroy_window */
 
 /* Cursor shapes for kv_api_t::set_cursor (ABI 4). Unknown shapes fall back
    to the arrow. */
@@ -191,6 +191,14 @@ typedef struct kv_api {
     void (*set_title)(const char *title);
     /* Mouse cursor shape: KV_CURSOR_ARROW or KV_CURSOR_WAIT. */
     void (*set_cursor)(kv_u32 shape);
+
+    /* Window management (ABI 5): several windows per application.
+       Handles are small integers; 0 stays reserved for the main window
+       that comes from kv_app_t, so events for the main window carry
+       kv_msg_t.window == 0 and secondary windows carry their handle.
+       Null for ABI-2..4 tables — check api_version before calling. */
+    kv_u32 (*create_window)(kv_i32 w, kv_i32 h, const char *title);
+    void   (*destroy_window)(kv_u32 window);
 } kv_api_t;
 
 /* Picks a string according to the current system language. Requires the
@@ -219,7 +227,8 @@ enum {
     KV_MSG_TICK,         /* wparam = delta_ms      (was on_tick)       */
     KV_MSG_KEYDOWN,      /* wparam = KV_KEY_*      (was on_key)        */
     KV_MSG_MOUSEDOWN,    /* x, y, wparam = button  (was on_click)      */
-    KV_MSG_CLOSE         /* the window is closing  (was on_close)      */
+    KV_MSG_CLOSE,        /* the main window is closing (was on_close)  */
+    KV_MSG_DESTROY       /* a secondary window was closed by the user  */
 };
 
 typedef struct kv_msg {

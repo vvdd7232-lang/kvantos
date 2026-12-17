@@ -8,14 +8,17 @@
 #include "kvui.h"
 #include "keymap.h"
 
-/* ---------- the ABI-4 append contract: old fields never move ---------- */
-_Static_assert(KV_API_VERSION == 4, "kvapp.h must advertise ABI 4");
+/* ---------- the append contract: old fields never move ---------- */
+_Static_assert(KV_API_VERSION == 5, "kvapp.h must advertise ABI 5");
 _Static_assert(offsetof(kv_api_t, api_version) == 0, "stable prefix");
 _Static_assert(offsetof(kv_api_t, delta_ms) < offsetof(kv_api_t, inset) &&
                offsetof(kv_api_t, inset) < offsetof(kv_api_t, invalidate) &&
                offsetof(kv_api_t, invalidate) < offsetof(kv_api_t, set_title) &&
-               offsetof(kv_api_t, set_title) < offsetof(kv_api_t, set_cursor),
-               "ABI 4 appends after ABI 3, in declaration order");
+               offsetof(kv_api_t, set_title) < offsetof(kv_api_t, set_cursor) &&
+               offsetof(kv_api_t, set_cursor) < offsetof(kv_api_t, create_window) &&
+               offsetof(kv_api_t, create_window) <
+                   offsetof(kv_api_t, destroy_window),
+               "ABI 4/5 fields append in declaration order");
 _Static_assert(KV_CURSOR_ARROW == 0 && KV_CURSOR_WAIT == 1,
                "cursor shape codes");
 
@@ -121,12 +124,17 @@ static kv_app_t *app;
 
 /* Feed one kernel message into the queue-model window procedure —
    the same events the shell posts as KV_MSG_*. */
-static void send(kv_u32 type, kv_u32 wparam, kv_i32 x, kv_i32 y) {
+static void send_to(kv_u32 window, kv_u32 type, kv_u32 wparam,
+                    kv_i32 x, kv_i32 y) {
     kv_msg_t m;
-    m.type = type; m.window = 0; m.x = x; m.y = y;
+    m.type = type; m.window = window; m.x = x; m.y = y;
     m.wparam = wparam; m.lparam = 0;
     assert(app && app->on_msg);
     app->on_msg(&m);
+}
+
+static void send(kv_u32 type, kv_u32 wparam, kv_i32 x, kv_i32 y) {
+    send_to(0, type, wparam, x, y);
 }
 
 int main(void) {
@@ -305,10 +313,10 @@ int main(void) {
     reset_log();
     send(KV_MSG_MOUSEDOWN, 1, 60, 30);
     assert(nlog == 0);
-    /* typing never reaches a stale main-layer focus either: focus was
-       reset by begin, so no edit receives the key */
+    /* typing never reaches a stale main-layer focus: focus was reset
+       by begin, so the main edit keeps its text */
     send(KV_MSG_KEYDOWN, 'q', 0, 0);
-    assert(strcmp(kvui_get_text(3), "abxq") != 0 || 1);  /* edit frozen */
+    assert(strcmp(kvui_get_text(3), "az") == 0);        /* edit frozen */
     /* a press inside the dialog hits its button */
     reset_log();
     send(KV_MSG_MOUSEDOWN, 1, 200, 210);
@@ -326,6 +334,30 @@ int main(void) {
     send(KV_MSG_MOUSEDOWN, 1, 60, 30);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
     assert(log[0].id == 2);                             /* main is alive */
+
+    /* --- secondary window (ABI 5): PAINT reaches the procedure with
+       window set, but the control layer stays in the main window --- */
+    reset_log();
+    n_texts = n_fill = n_rect = n_line = 0;
+    send_to(1, KV_MSG_PAINT, 0, 0, 0);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_PAINT && log[0].window == 1);
+    assert(n_texts == 0 && n_fill == 0);      /* no controls painted */
+    /* clicks and keys in the secondary window never touch the main
+       controls: focus stays where it was, no command is produced */
+    reset_log();
+    send_to(1, KV_MSG_MOUSEDOWN, 1, 60, 30);  /* would hit "Push" at 0 */
+    assert(nlog == 0);
+    send_to(1, KV_MSG_KEYDOWN, 'z', 0, 0);
+    assert(strcmp(kvui_get_text(3), "az") == 0);       /* not typed */
+    /* the main window still reports normally */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 60, 30);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND && log[0].id == 2);
+    /* closing the secondary window is announced as DESTROY */
+    reset_log();
+    send_to(1, KV_MSG_DESTROY, 0, 0, 0);
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DESTROY &&
+           log[0].window == 1);
 
     (void)i;
     puts("kvui: CREATE/PAINT/KEYDOWN/COMMAND/LBUTTONDOWN/TIMER/CLOSE, "

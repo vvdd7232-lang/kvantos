@@ -23,6 +23,7 @@ enum {
 static const kv_api_t *sys;
 static int clicks;
 static kv_u32 busy_until;   /* WAIT cursor deadline, 0 = idle */
+static kv_u32 sec_win;      /* secondary window handle (ABI 5), 0 = none */
 
 static void paint_background(void) {
     kv_i32 w = sys->width();
@@ -76,6 +77,17 @@ static int wndproc(const kvui_msg_t *m) {
         return 0;
 
     case KVUI_MSG_PAINT:
+        if (m->window) {
+            /* ABI 5: a secondary window — paint it ourselves; kvui
+               keeps its control layer in the main window only. */
+            kv_i32 w = sys->width(), h = sys->height();
+            sys->fill(0, 0, w, h, sys->rgb(250, 246, 238));
+            sys->text(12, 12, "KVUI secondary window",
+                      sys->rgb(34, 48, 65), 0xFFFFFFFFu);
+            sys->text(12, 34, "N = new, M = close",
+                      sys->rgb(86, 104, 123), 0xFFFFFFFFu);
+            return 0;
+        }
         paint_background();
         return 0;
 
@@ -141,9 +153,27 @@ static int wndproc(const kvui_msg_t *m) {
         return 0;
 
     case KVUI_MSG_KEYDOWN:
+        /* ABI 5: N opens a secondary window, M closes it (keys arrive
+           for the window that has focus — only the main one creates) */
+        if (m->window == 0 && (m->key == 'N' || m->key == 'n')) {
+            if (sys->create_window && !sec_win)
+                sec_win = sys->create_window(280, 180, "kvui second");
+            return 1;
+        }
+        if ((m->key == 'M' || m->key == 'm') && sec_win) {
+            if (sys->destroy_window) sys->destroy_window(sec_win);
+            sec_win = 0;
+            return 1;
+        }
+        if (m->window) return 0;      /* secondary window: no main edits */
         sys->format(buf, sizeof(buf), "Key: 0x%x", m->key);
         kvui_set_text(ID_L_KEY, buf);
         return 0;   /* not consumed: kvui still edits the focused field */
+
+    case KVUI_MSG_DESTROY:
+        if (m->window && (kv_u32)m->window == sec_win) sec_win = 0;
+        kvui_api()->status("Window closed");
+        return 0;
 
     default:
         return 0;
