@@ -824,6 +824,8 @@ and `sdk/mkdisk.py` cannot drift apart in the layout.
 | File | Purpose |
 |---|---|
 | `include/kvapp.h` | The only header an application needs |
+| `include/kvui.h` + `sdk/kvui.c` | The control layer: buttons, edits, modal dialogs, lists, file dialog |
+| `include/kvcrt.h` + `sdk/kvcrt.c` | The application CRT: strings, files, timers |
 | `sdk/kapp.ld` | Placement at address `0x00E00000` |
 | `sdk/mkkapp.py` | Packing an ELF into a `.kapp` |
 | `sdk/mkdisk.py` | Creating a disk image with KvFS |

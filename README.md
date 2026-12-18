@@ -397,7 +397,10 @@ kvantos/
 ├── include/
 │   ├── kernel.h        the single kernel header
 │   ├── i18n.h          the T() macro and run-time language switching
-│   └── kvapp.h         the application ABI, version 3 (with ABI-2 compatibility)
+│   ├── kvapp.h         the application ABI, version 5 (ABI-2..4 compatible)
+│   ├── kvui.h          the control layer: buttons, edits, dialogs, lists
+│   ├── kvcrt.h         the application CRT: strings, files, timers
+│   └── kmsg.h          the kernel message queue for window messages
 ├── kernel/
 │   ├── main.c          subsystem initialisation
 │   ├── i18n.c          the current language and its selector
