@@ -10,7 +10,10 @@
 #define KVUI_EDIT_PAD  4     /* text inset on both sides of an edit */
 #define KVUI_DLG_CAP   20    /* modal dialog caption height        */
 
-enum { KVUI_NONE = 0, KVUI_LABEL, KVUI_BUTTON, KVUI_EDIT, KVUI_CHECKBOX };
+enum { KVUI_NONE = 0, KVUI_LABEL, KVUI_BUTTON, KVUI_EDIT, KVUI_CHECKBOX,
+       KVUI_LIST };
+
+#define KVUI_ROW_H 16        /* list row height (one font line)     */
 
 typedef struct {
     int     kind;
@@ -20,6 +23,9 @@ typedef struct {
     int     checked;         /* KVUI_CHECKBOX                      */
     int     caret;           /* KVUI_EDIT: byte offset in text     */
     int     layer;           /* 0 = main window, 1 = modal dialog  */
+    /* KVUI_LIST: the application keeps the strings, kvui the view */
+    const char *const *items;
+    int     count, sel, top;
     char    text[KVUI_TEXT_MAX];
 } kvui_ctrl_t;
 
@@ -38,12 +44,52 @@ static struct {
     char    dlg_title[48];
     int     dlg_saved_focus;
     int     cur_window;     /* kv_msg_t.window of the message in flight */
+    /* ready-made file dialog (kvui_file_dialog) */
+    int     fd_active;
+    char    fd_names[64][40];
+    const char *fd_items[64];
+    int     fd_count, fd_sel;
+    char    fd_result[40];
 } g;
 
 /* ---------- small helpers (no libc: everything goes through api) ---------- */
 
+/* file-dialog control ids (the application never uses these) */
+#define KVUI_FD_LIST   9000
+#define KVUI_FD_OK     9001
+#define KVUI_FD_CANCEL 9002
+
+static int  find(int id);
+static void copy_text(char *d, const char *s);
+
 static int kvui_send(int msg, int id, int code, int key, int x, int y) {
     kvui_msg_t m;
+    /* The file dialog's controls are handled right here, like a Win32
+       DialogBox: they never reach the application's window procedure. */
+    if (g.fd_active && msg == KVUI_MSG_COMMAND &&
+        id >= KVUI_FD_LIST && id <= KVUI_FD_CANCEL) {
+        int li = find(KVUI_FD_LIST);
+        if (id == KVUI_FD_LIST && li >= 0) {
+            g.fd_sel = g.c[li].sel;
+            if (code == KVUI_LBN_CLICK && g.fd_sel >= 0) {
+                /* clicking the selected row confirms, filemgr style */
+                g.api->str_copy(g.fd_result, g.fd_items[g.fd_sel],
+                                     sizeof(g.fd_result));
+                g.fd_result[sizeof(g.fd_result) - 1] = 0;
+                kvui_dialog_end(1);
+            }
+        } else if (id == KVUI_FD_OK) {
+            if (g.fd_sel >= 0 && g.fd_sel < g.fd_count) {
+                g.api->str_copy(g.fd_result, g.fd_items[g.fd_sel],
+                                     sizeof(g.fd_result));
+                g.fd_result[sizeof(g.fd_result) - 1] = 0;
+                kvui_dialog_end(1);
+            }
+        } else if (id == KVUI_FD_CANCEL) {
+            kvui_dialog_end(0);
+        }
+        return 0;
+    }
     m.msg = msg; m.id = id; m.code = code; m.key = key;
     m.x = x; m.y = y; m.wparam = 0; m.lparam = 0;
     m.window = g.cur_window;
@@ -205,6 +251,32 @@ static void draw_one(const kvui_ctrl_t *c, int focused) {
                 cx = c->x + KVUI_EDIT_PAD + (caret_ch - start) * KV_CHAR_W;
                 g.api->fill(cx, c->y + 2, 1, c->h - 4, g.col_accent);
             }
+        } else if (c->kind == KVUI_LIST) {
+            int vis = (c->h - 4) / KVUI_ROW_H;
+            int i;
+            if (vis < 1) vis = 1;
+            g.api->fill(c->x, c->y, c->w, c->h, g.col_edit_bg);
+            for (i = 0; i < vis; i++) {
+                int idx = c->top + i;
+                kv_i32 ry = c->y + 2 + i * KVUI_ROW_H;
+                if (idx >= c->count) break;
+                if (idx == c->sel)
+                    g.api->fill(c->x + 1, ry, c->w - 2, KVUI_ROW_H,
+                                g.col_accent);
+                g.api->text(c->x + 5, ry, c->items[idx], fg, 0xFFFFFFFFu);
+            }
+            /* proportional scrollbar when the rows do not fit */
+            if (c->count > vis) {
+                kv_i32 sx = c->x + c->w - 7;
+                int sh = (int)((long)c->h * vis / c->count);
+                kv_i32 sy = c->y +
+                    (int)((long)(c->h - sh) * c->top / (c->count - vis));
+                if (sh < 8) sh = 8;
+                g.api->fill(sx, c->y + 1, 6, c->h - 2, g.col_face);
+                g.api->fill(sx + 1, sy, 4, sh, g.col_border);
+            }
+            g.api->rect(c->x, c->y, c->w, c->h,
+                        focused ? g.col_accent : g.col_border);
         }
     }
 }
@@ -285,6 +357,32 @@ static void ui_click(kv_i32 x, kv_i32 y, int button) {
             c->caret = byte_of_char(c->text, ch);
             return;
         }
+        if (c->kind == KVUI_LIST) {
+            int vis = (c->h - 4) / KVUI_ROW_H;
+            if (vis < 1) vis = 1;
+            if (c->count > vis && x >= c->x + c->w - 8) {
+                /* scrollbar: proportional jump */
+                int t = (int)((long)(y - c->y) * c->count / c->h);
+                if (t > c->count - vis) t = c->count - vis;
+                if (t < 0) t = 0;
+                c->top = t;
+                return;
+            }
+            {
+                int idx = c->top + (int)(y - c->y - 2) / KVUI_ROW_H;
+                if (idx < 0) idx = 0;
+                if (idx >= c->count) return;
+                if (idx == c->sel) {
+                    kvui_send(KVUI_MSG_COMMAND, c->id, KVUI_LBN_CLICK, 0,
+                              (int)x, (int)y);
+                } else {
+                    c->sel = idx;
+                    kvui_send(KVUI_MSG_COMMAND, c->id, KVUI_LBN_SELCHANGE, 0,
+                              (int)x, (int)y);
+                }
+                return;
+            }
+        }
     }
     /* modal: a press outside the dialog is swallowed — the frozen
        main window must not see it either */
@@ -346,6 +444,7 @@ static kvui_ctrl_t *add(int kind, int id, kv_i32 x, kv_i32 y,
     c = &g.c[g.n++];
     c->kind = kind; c->id = id;
     c->enabled = 1; c->checked = 0; c->caret = 0;
+    c->items = 0; c->count = 0; c->sel = -1; c->top = 0;  /* list view */
     /* controls created while a modal dialog is open belong to it and
        are positioned relative to its client area (Win32 dialog
        coordinates: inside the frame, below the caption) */
@@ -381,6 +480,18 @@ void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
     if (!c) return;
     c->caret = (int)g.api->str_len(c->text);   /* caret starts at the end */
     if (g.focus < 0) g.focus = g.n - 1;        /* first edit takes focus  */
+}
+
+void kvui_list(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+               const char *const *items, int count) {
+    kvui_ctrl_t *c = add(KVUI_LIST, id, x, y, w, h, "");
+    if (!c) return;
+    if (count < 0) count = 0;
+    if (count > 64) count = 64;
+    c->items = items;
+    c->count = count;
+    if (c->sel >= count) c->sel = -1;
+    if (c->top > (count > 0 ? count - 1 : 0)) c->top = count > 0 ? count - 1 : 0;
 }
 
 /* ---------- modal dialog (DialogBox analog) ---------- */
@@ -423,9 +534,37 @@ void kvui_dialog_end(int result) {
     }
     g.n = keep;
     g.dlg_active = 0;
+    g.fd_active = 0;                        /* the file dialog is gone   */
+    if (!result) g.fd_result[0] = 0;        /* a cancel leaves no name   */
     g.focus = (g.dlg_saved_focus >= 0 && g.dlg_saved_focus < g.n)
                   ? g.dlg_saved_focus : -1;
     kvui_send(KVUI_MSG_DIALOG, 0, result, 0, 0, 0);
+}
+
+/* ---------- ready-made file dialog over file_list ---------- */
+
+int kvui_file_dialog(const char *title) {
+    if (g.fd_active || !kvui_dialog_begin(title ? title : "Open file",
+                                          300, 240))
+        return 0;
+    g.fd_count = 0;
+    g.fd_sel = -1;
+    g.fd_result[0] = 0;
+    if (g.api->file_list)
+        while (g.fd_count < 64 &&
+               g.api->file_list(g.fd_count, g.fd_names[g.fd_count], 0) == 0) {
+            g.fd_items[g.fd_count] = g.fd_names[g.fd_count];
+            g.fd_count++;
+        }
+    kvui_list(KVUI_FD_LIST, 10, 10, 280, 170, g.fd_items, g.fd_count);
+    kvui_button(KVUI_FD_OK, 78, 192, 92, 26, "Open");
+    kvui_button(KVUI_FD_CANCEL, 180, 192, 92, 26, "Cancel");
+    g.fd_active = 1;
+    return 1;
+}
+
+const char *kvui_file_dialog_result(void) {
+    return g.fd_result[0] ? g.fd_result : 0;
 }
 
 int kvui_dialog_active(void) {

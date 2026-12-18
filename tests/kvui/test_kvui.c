@@ -69,7 +69,12 @@ static kv_i32 fake_file_write(const char *n, const void *b, kv_u32 s) {
 }
 static kv_i32 fake_file_delete(const char *n) { (void)n; return -1; }
 static kv_i32 fake_file_list(kv_i32 i, char *n40, kv_u32 *s) {
-    (void)i; (void)n40; (void)s; return -1;
+    static const char *names[] = {"alpha.txt", "beta.bin", "gamma.dat"};
+    if (i < 0 || i >= 3) return -1;
+    strncpy(n40, names[i], 39);
+    n40[39] = 0;
+    if (s) *s = (kv_u32)(10 + i);
+    return 0;
 }
 static kv_i32 fake_file_exists(const char *n) { (void)n; return 0; }
 static void *fake_mem_set(void *d, int c, kv_u32 n) { return memset(d, c, n); }
@@ -334,6 +339,37 @@ int main(void) {
     send(KV_MSG_MOUSEDOWN, 1, 60, 30);
     assert(nlog == 1 && log[0].msg == KVUI_MSG_COMMAND);
     assert(log[0].id == 2);                             /* main is alive */
+
+    /* --- file dialog (modal, its commands stay inside kvui):
+       300x240 centers at (60,30); the list frame lands at
+       (60+1+10, 30+1+20+10) = (71,61), rows are 16 px tall --- */
+    reset_log();
+    assert(kvui_file_dialog("Open") == 1);
+    assert(kvui_dialog_active());
+    assert(kvui_file_dialog("again") == 0);       /* one modal at a time */
+    /* the dialog's own clicks never reach the window procedure */
+    reset_log();
+    send(KV_MSG_MOUSEDOWN, 1, 100, 66);           /* row 0: select      */
+    assert(nlog == 0);
+    send(KV_MSG_MOUSEDOWN, 1, 100, 66);           /* row 0 again: open  */
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DIALOG && log[0].code == 1);
+    assert(kvui_file_dialog_result() &&
+           strcmp(kvui_file_dialog_result(), "alpha.txt") == 0);
+    assert(!kvui_dialog_active());
+    /* Cancel reports 0 and leaves no name behind */
+    reset_log();
+    assert(kvui_file_dialog("Open") == 1);
+    send(KV_MSG_MOUSEDOWN, 1, 280, 255);          /* the Cancel button   */
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DIALOG && log[0].code == 0);
+    assert(kvui_file_dialog_result() == NULL);
+    /* row 2 + Open */
+    reset_log();
+    assert(kvui_file_dialog("Open") == 1);
+    send(KV_MSG_MOUSEDOWN, 1, 100, 101);          /* row 2: select      */
+    send(KV_MSG_MOUSEDOWN, 1, 190, 255);          /* the Open button     */
+    assert(nlog == 1 && log[0].msg == KVUI_MSG_DIALOG && log[0].code == 1);
+    assert(kvui_file_dialog_result() &&
+           strcmp(kvui_file_dialog_result(), "gamma.dat") == 0);
 
     /* --- secondary window (ABI 5): PAINT reaches the procedure with
        window set, but the control layer stays in the main window --- */

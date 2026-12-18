@@ -38,6 +38,8 @@ APPS64:= $(patsubst apps/%.c,build64/%.kapp,$(SRC))
 
 # Applications that link the shared kvui control layer (sdk/kvui.c)
 KVUI_APPS := kvuidemo
+# Applications that link kvcrt (sdk/kvcrt.c): strings/files/timers
+CRT_APPS := kvuidemo
 
 .PHONY: all clean list
 
@@ -59,13 +61,17 @@ build/%.elf: apps/%.c kapp.ld ../include/kvapp.h | build
 	@echo "  CC   $<"
 	@$(CC) $(CFLAGS) -c $< -o build/$*.o
 	@echo "  LD   $@"
-	@$(LD) $(LDFLAGS) -o $@ build/$*.o $(if $(filter $*,$(KVUI_APPS)),build/kvui.o)
+	@$(LD) $(LDFLAGS) -o $@ build/$*.o $(if $(filter $*,$(KVUI_APPS)),build/kvui.o) $(if $(filter $*,$(CRT_APPS)),build/kvcrt.o)
 
 build/kvui.o: kvui.c ../include/kvui.h ../include/kvapp.h | build
 	@echo "  CC   kvui.c"
 	@$(CC) $(CFLAGS) -c kvui.c -o build/kvui.o
 
-build/kvuidemo.elf: build/kvui.o
+build/kvcrt.o: kvcrt.c ../include/kvcrt.h ../include/kvapp.h | build
+	@echo "  CC   kvcrt.c"
+	@$(CC) $(CFLAGS) -c kvcrt.c -o build/kvcrt.o
+
+build/kvuidemo.elf: build/kvui.o build/kvcrt.o
 
 build/%.kapp: build/%.elf mkkapp.py
 	@python3 mkkapp.py $< $@ "$(shell sed -n 's/.*KAPP_NAME[ \t]*"\(.*\)".*/\1/p' apps/$*.c | head -1)"
@@ -75,13 +81,17 @@ build64/%.elf: apps/%.c kapp.ld ../include/kvapp.h | build64
 	@echo "  CC64 $<"
 	@$(CC) $(CFLAGS64) -c $< -o build64/$*.o
 	@echo "  LD64 $@"
-	@$(LD) $(LDFLAGS64) -o $@ build64/$*.o $(if $(filter $*,$(KVUI_APPS)),build64/kvui.o)
+	@$(LD) $(LDFLAGS64) -o $@ build64/$*.o $(if $(filter $*,$(KVUI_APPS)),build64/kvui.o) $(if $(filter $*,$(CRT_APPS)),build64/kvcrt.o)
 
 build64/kvui.o: kvui.c ../include/kvui.h ../include/kvapp.h | build64
 	@echo "  CC64 kvui.c"
 	@$(CC) $(CFLAGS64) -c kvui.c -o build64/kvui.o
 
-build64/kvuidemo.elf: build64/kvui.o
+build64/kvcrt.o: kvcrt.c ../include/kvcrt.h ../include/kvapp.h | build64
+	@echo "  CC64 kvcrt.c"
+	@$(CC) $(CFLAGS64) -c kvcrt.c -o build64/kvcrt.o
+
+build64/kvuidemo.elf: build64/kvui.o build64/kvcrt.o
 
 build64/%.kapp: build64/%.elf mkkapp.py
 	@python3 mkkapp.py --arch64 $< $@ "$(shell sed -n 's/.*KAPP_NAME[ \t]*"\(.*\)".*/\1/p' apps/$*.c | head -1)"

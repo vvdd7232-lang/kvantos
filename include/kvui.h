@@ -54,7 +54,9 @@ enum {
 enum {
     KVUI_BN_CLICKED = 0,    /* a button or a checkbox was pressed           */
     KVUI_EN_CHANGE = 1,     /* the text of a focused edit changed           */
-    KVUI_EN_ENTER = 2       /* Enter was pressed in an edit                 */
+    KVUI_EN_ENTER = 2,      /* Enter was pressed in an edit                 */
+    KVUI_LBN_SELCHANGE = 3, /* a list selection moved                       */
+    KVUI_LBN_CLICK = 4      /* the already-selected list row was clicked    */
 };
 
 /* A message as delivered to the window procedure. Fields that do not
@@ -104,6 +106,15 @@ void kvui_checkbox(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
 void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
                const char *text);
 
+/* A scrollable single-column list (file-manager style). items is the
+   application's array of NUL-terminated strings — kvui keeps the
+   pointer, so keep the array alive while the control exists. Clicking
+   a row selects it (KVUI_LBN_SELCHANGE); clicking the selected row
+   again reports KVUI_LBN_CLICK (the "open" gesture). The narrow strip
+   on the right scrolls proportionally. */
+void kvui_list(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
+               const char *const *items, int count);
+
 /* ---------- modal dialog (analog of DialogBox) ----------
    One modal dialog at a time. After begin() every control the
    application creates belongs to the dialog (coordinates are relative
@@ -116,6 +127,15 @@ void kvui_edit(int id, kv_i32 x, kv_i32 y, kv_i32 w, kv_i32 h,
 int  kvui_dialog_begin(const char *title, kv_i32 w, kv_i32 h);
 void kvui_dialog_end(int result);
 int  kvui_dialog_active(void);
+
+/* A ready-made modal file dialog over kv_api_t::file_list (flat
+   kvfs namespace, like filemgr): list + Open + Cancel. Returns 1 when
+   shown (0 if a dialog is already open). The outcome arrives as
+   KVUI_MSG_DIALOG — code 1 = chosen; then read the name with
+   kvui_file_dialog_result() (NULL otherwise). Clicking the selected
+   row also confirms, filemgr style. */
+int         kvui_file_dialog(const char *title);
+const char *kvui_file_dialog_result(void);
 
 /* ---------- state ----------
    Accessors return/accept 0 or NULL for unknown ids (never crash). */

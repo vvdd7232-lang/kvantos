@@ -773,6 +773,29 @@ Keys: **W/S** forward/back, **A/D** strafe, **left/right arrows** turn,
 
 ---
 
+### `kvcrt` — the application-side CRT
+
+`sdk/kvcrt.c`, include `kvcrt.h` (linked into `CRT_APPS`, currently
+kvuidemo). Strings, files and timers on top of `kv_api_t`:
+
+- `kv_crt_init(api)` — required before file calls (strings and timers
+  need nothing);
+- `kv_strstr(haystack, needle)` — `strstr` for `.kapp`;
+- `kv_snprintf(buf, size, fmt, ...)` — the kernel printf specifier set
+  (`%d %i %u %x %X %b %p %c %s %%`, width and zero-fill; **no `%f`**:
+  floats are not linkable in a `.kapp` without libgcc);
+- `kv_fopen(name, "r"|"w"|"a") / kv_fclose / kv_fread / kv_fwrite /
+  kv_fgets` — the whole file lives in a 64 KiB buffer; `"r"` requires
+  the file to exist, `"w"` truncates, `"a"` appends; writes reach the
+  disk on `kv_fclose`;
+- `kv_set_timer(id, interval_ms) / kv_kill_timer(id) /
+  kv_timer_poll(delta_ms)` — poll-model SetTimer, 8 slots;
+- file picking: `kvui_file_dialog(title)` + `kvui_file_dialog_result()`
+  — a modal file list (kvui `kvui_list` control) over
+  `kv_api_t::file_list`, reported as `KVUI_MSG_DIALOG` (code 1 =
+  chosen); the dialog's own commands never reach the application's
+  window procedure.
+
 ## Appendix: how KvFS is arranged
 
 You do not need this to write applications, but it helps if you want to work
