@@ -22,6 +22,8 @@ are architecture-specific and cannot run under the other kernel.
   Cancel. **Help** has a clickable Close help button. Use window crosses to close,
   the taskbar/menu to switch, and KVANT → Exit to console to leave the desktop.
 * Click text to place the caret; drag to select; dragging beyond an edge auto-scrolls.
+  The source is syntax-highlighted: keywords blue, comments green, strings cyan,
+  numbers yellow, `#` directives red (theme colors).
   Copy / Cut / Paste / Undo / Redo / Select all are clickable. Clipboard is shared with
   Notepad; document state and histories are independent. Undo and Redo are
   separate buttons, also available as Ctrl+Z and Ctrl+Y. UTF-8 cursor/selection/
