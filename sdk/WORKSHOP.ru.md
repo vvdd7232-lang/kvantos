@@ -153,7 +153,7 @@ void click(int x, int y, int button) {
 (кнопки, правки, списки, модальные и файловые диалоги) и `kvcrt`
 (строки, файлы, таймеры) собираются обычным GCC через `sdk/Makefile`:
 см. `include/kvui.h`, `include/kvcrt.h` и разделы kvui/kvcrt в
-[APPS](APPS.ru.md); готовый образец — `sdk/apps/kvuidemo.c`. Внутри
+[APPS](../APPS.ru.md); готовый образец — `sdk/apps/kvuidemo.c`. Внутри
 мастерской рисуйте GUI встроенными `fill`/`rect`/`text` и обработчиком
 `click`, как в примере из справки (F1).
 
