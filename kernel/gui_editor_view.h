@@ -136,6 +136,70 @@ static void ed_dialog(window_t *v,i32 cy) {
                 ed_name_mode==ED_OPEN_DIALOG?T("Open", "Открыть"):T("Save", "Сохранить"),1);
     widget_chip(win,W_ED_CANCEL,x+w-152,y+h-40,140,28,T("Cancel", "Отмена"),0);
 }
+/* Syntax highlighting: classify one line for the editor paint loop.
+   Classes: 0 plain, 1 keyword, 2 string/char, 3 comment, 4 number,
+   5 preprocessor. *state carries a block comment across lines. */
+static int ed_is_letter(int c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_';}
+static int ed_is_digit(int c){return c>='0'&&c<='9';}
+static int ed_is_word_char(int c){return ed_is_letter(c)||ed_is_digit(c);}
+static int ed_keyword(const char *w,int n){
+    static const char *kw[]={
+        "int","char","void","const","if","else","while","for","return",
+        "break","continue","sizeof","struct","typedef","do","switch",
+        "case","default","enum","static","extern","unsigned","long",
+        "short","signed","float","double","union","goto"};
+    for(unsigned i=0;i<sizeof(kw)/sizeof(kw[0]);i++)
+        if((int)strlen(kw[i])==n && !memcmp(w,kw[i],(size_t)n)) return 1;
+    return 0;
+}
+static void ed_lex_line(const char *s,int len,unsigned char *cls,int *state){
+    int i=0;
+    while(i<len){
+        cls[i]=0;
+        if(*state){
+            cls[i]=3;
+            if(s[i]=='*'&&i+1<len&&s[i+1]=='/'){cls[i+1]=3;i+=2;*state=0;}
+            else i++;
+            continue;
+        }
+        if(s[i]=='/'&&i+1<len&&s[i+1]=='*'){cls[i]=cls[i+1]=3;i+=2;*state=1;continue;}
+        if(s[i]=='/'&&i+1<len&&s[i+1]=='/'){while(i<len)cls[i++]=3;break;}
+        if(s[i]=='"'||s[i]=='\''){
+            char q=s[i];cls[i++]=2;
+            while(i<len){
+                cls[i]=2;
+                if(s[i]=='\\'&&i+1<len){cls[i+1]=2;i+=2;continue;}
+                if(s[i]==q){i++;break;}
+                i++;
+            }
+            continue;
+        }
+        if(ed_is_letter(s[i])){
+            int st=i;
+            while(i<len&&ed_is_word_char(s[i]))i++;
+            int k=ed_keyword(s+st,i-st);
+            for(int j=st;j<i;j++)cls[j]=k?1:0;
+            continue;
+        }
+        if(ed_is_digit(s[i])){
+            while(i<len&&(ed_is_digit(s[i])||s[i]=='.'||s[i]=='x'||s[i]=='X'||
+                  (s[i]>='a'&&s[i]<='f')||(s[i]>='A'&&s[i]<='F')))cls[i++]=4;
+            continue;
+        }
+        if(i==0&&s[i]=='#'){cls[i++]=5;continue;}
+        i++;
+    }
+}
+static u32 ed_cls_color(int c){
+    switch(c){
+        case 1:return C_ACCENT;    /* keywords       */
+        case 2:return C_CYAN;      /* strings        */
+        case 3:return C_GREEN;     /* comments       */
+        case 4:return C_YELLOW;    /* numbers        */
+        case 5:return C_RED;       /* preprocessor   */
+        default:return C_TEXT;
+    }
+}
 static void app_edit(window_t *v,i32 cx,i32 cy,i32 cw) {
     int workshop=v->app==APP_DEV,win=(int)(v-wins);
     editor=workshop?&dev_editor:&note_editor;
@@ -169,6 +233,12 @@ static void app_edit(window_t *v,i32 cx,i32 cy,i32 cw) {
     fb_fill(g.x+1,g.y+1,g.tx-g.x-4,g.h-2,C_FIELD_ALT);
     unsigned a,b; text_range(&editor->doc,&a,&b);
     int caret_on=((u32)timer_ticks()/(timer_hz()/2+1))%2==0;
+    /* Syntax colors: walk from the first line so a block comment that
+       started above still shades the visible rows. */
+    int lex_state=0;
+    static unsigned char lex_cls[256];
+    for(int r=0;r<ed_top && r<ed_lines;r++)
+        ed_lex_line(ed_line(r),(int)strlen(ed_line(r)),lex_cls,&lex_state);
     for(int i=0;i<g.rows && ed_top+i<ed_lines;i++) {
         int row=ed_top+i; i32 y=g.y+4+i*16;
         char num[8]; ksnprintf(num,sizeof(num),"%d",row+1);
@@ -176,6 +246,8 @@ static void app_edit(window_t *v,i32 cx,i32 cy,i32 cw) {
         if(row==ed_cy) fb_fill(g.tx,y-1,g.cols*8,16,C_SELECT);
         unsigned off=text_offset(&editor->doc,row,0);
         int start=text_byte(ed_line(row),ed_left),len=(int)strlen(ed_line(row));
+        if(len>255)len=255;
+        ed_lex_line(ed_line(row),len,lex_cls,&lex_state);
         for(int col=0,pos=start;col<g.cols;col++) {
             int next=text_next(ed_line(row),pos);
             unsigned at=off+(unsigned)pos;
@@ -186,7 +258,7 @@ static void app_edit(window_t *v,i32 cx,i32 cy,i32 cw) {
                 char ch[5]; int n=next-pos;
                 if(n>4) { ch[0]='?'; ch[1]=0; }
                 else { memcpy(ch,ed_line(row)+pos,(u32)n); ch[n]=0; }
-                fb_text(x,y,ch,selected?C_WHITE:C_TEXT,0xFFFFFFFF);
+                fb_text(x,y,ch,selected?C_WHITE:ed_cls_color(pos<len?lex_cls[pos]:0),0xFFFFFFFF);
                 pos=next;
             } else break;
         }
@@ -221,11 +293,12 @@ static void app_dev(window_t *v,i32 cx,i32 cy,i32 cw) {
         "void draw(void) { clear(rgb(20,30,50)); }",
         "void click(int x,int y,int b) { /* mouse */ }",
         "void key(int k) { /* keyboard */ }",
-        "int, char, pointers; if/else; while; for; functions;",
+        "int, char, pointers; if/else; while; for; switch; do/while;",
         "rgb clear fill rect line text status ticks seconds",
         T("Optional: Ctrl+S/C/V/X/A/Z/Y, F5 build, F6 run.", "Необязательно: Ctrl+S/C/V/X/A/Z/Y, F5 сборка, F6 пуск."),
-        T("Fixed arrays/sizeof, object #define, bounded struct/typedef.", "Массивы/sizeof, object #define, ограниченные struct/typedef."),
-        T("No include/casts/VLA/float/full C/libc.", "Нет include/cast/VLA/float/полного C/libc."),
+        T("Arrays/sizeof, enum, ternary ?:, casts, #define/#ifdef.", "Массивы/sizeof, enum, тернарный ?:, приведения, #define/#ifdef."),
+        T("Syntax colors: blue keywords, green comments, cyan strings.", "Цвета: синие ключевые, зелёные комментарии, голубые строки."),
+        T("No unions/float/function pointers/full C/libc.", "Нет union/float/указателей на функции/полного C/libc."),
         T("ABI4: private RAM; no clock/beep/log.", "ABI4: приватная RAM; нет clock/beep/log."),
         T("ABI3=trusted/kernel; click ABI4/CPL3 for isolation.", "ABI3=доверенное/ядро; ABI4/CPL3 — изолированный режим."),
         T("Full reference: sdk/WORKSHOP.md", "Полное описание: sdk/WORKSHOP.ru.md")
