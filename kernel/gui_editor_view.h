@@ -301,6 +301,13 @@ static void app_dev(window_t *v,i32 cx,i32 cy,i32 cw) {
         T("No unions/float/function pointers/full C/libc.", "Нет union/float/указателей на функции/полного C/libc."),
         T("ABI4: private RAM; no clock/beep/log.", "ABI4: приватная RAM; нет clock/beep/log."),
         T("ABI3=trusted/kernel; click ABI4/CPL3 for isolation.", "ABI3=доверенное/ядро; ABI4/CPL3 — изолированный режим."),
+        T("Click-counter example on the built-in API:", "Пример счётчика на встроенном API:"),
+        "int n; void draw(){clear(0);text(8,8,\"click\",-1,-1);}",
+        "void click(int x,int y,int b){n++;}",
+        T("Full kvui/kvcrt (buttons, dialogs, files): GCC build,",
+          "Полный kvui/kvcrt (кнопки, диалоги, файлы): сборка GCC,"),
+        T("see APPS.md 'kvcrt' + kvui.h; not linkable here (8 KiB limit).",
+          "см. APPS.ru.md «kvcrt» + kvui.h; здесь не линкуется (лимит 8 КиБ)."),
         T("Full reference: sdk/WORKSHOP.md", "Полное описание: sdk/WORKSHOP.ru.md")
     };
     for(unsigned i=0;i<sizeof(lines)/sizeof(lines[0]);i++)

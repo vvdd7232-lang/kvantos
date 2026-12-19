@@ -102,6 +102,19 @@ For example `text(x,y,"UTF-8",foreground,-1)` uses a transparent background.
 Use `alloc(64)` to obtain a string buffer for `format(buffer,64,"%d",value)`,
 and `release(buffer)` to return it. `lang()` returns 0 for English, 1 for Russian.
 
+### Going further: kvui and kvcrt (external build)
+
+The workshop compiles **its own** source with its own translator: ready-made
+SDK libraries are not linked from here — the isolated segment gives the
+runtime only 8 KiB of text, and `kvui` + `kvcrt` need more (an ABI4
+isolation limit we deliberately do not move). Applications using `kvui`
+(buttons, edits, lists, modal and file dialogs) and `kvcrt` (strings,
+files, timers) build with the regular GCC through `sdk/Makefile`: see
+`include/kvui.h`, `include/kvcrt.h` and the kvui/kvcrt sections of
+[APPS](APPS.md); a complete sample is `sdk/apps/kvuidemo.c`. Inside the
+workshop, draw a GUI with the built-in `fill`/`rect`/`text` plus a
+`click` handler, as in the F1 help example.
+
 ## Language boundary
 
 Supported: 32-bit signed `int`, signed `char`, `void`, pointers, globals with
