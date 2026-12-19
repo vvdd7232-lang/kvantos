@@ -114,9 +114,56 @@ static const char *pp_define(const char *p) {
     pp_macros[m].body[used]=0;pp_macros[m].active=0;pp_count++;
     return end;
 }
+/* Conditional compilation: bit0 = this branch emits, bit1 = seen #else,
+   bit2 = some branch already emitted. Only the top level decides. */
+static u8 pp_cond[8];
+static int pp_cond_n;
+static int pp_emitting(void) { return !pp_cond_n || (pp_cond[pp_cond_n-1]&1); }
+static int pp_is_cond(const char *d) {
+    return !strncmp(d,"ifdef",5) || !strncmp(d,"ifndef",6) ||
+           !strncmp(d,"else",4) || !strncmp(d,"endif",5);
+}
 static void pp_source(const char *,int);
 static const char *pp_directive(const char *p,int depth) {
     const char *original=p;while(pp_space((u8)*p))p++;
+    if((!strncmp(p,"ifdef",5)&&!letter((u8)p[5])) ||
+       (!strncmp(p,"ifndef",6)&&!letter((u8)p[6]))) {
+        int is_ifndef=!strncmp(p,"ifndef",6);
+        p+=is_ifndef?6:5;
+        while(pp_space((u8)*p))p++;
+        const char *name=p;int len=0;
+        while(letter((u8)*p)||digit((u8)*p)){p++;len++;}
+        if(!len||len>=NAME_MAX){pp_fail("bad macro name");return p;}
+        if(pp_cond_n>=8){pp_fail("conditional nesting limit (8)");return p;}
+        int emit=0;
+        if(pp_emitting()){int def=pp_find(name,len)>=0;emit=is_ifndef?!def:def;}
+        pp_cond[pp_cond_n++]=(u8)(emit?5:0);   /* emit + taken */
+        return p;
+    }
+    if(!strncmp(p,"else",4)&&!letter((u8)p[4])) {
+        if(!pp_cond_n){pp_fail("#else without #ifdef");return p;}
+        u8 t=pp_cond[pp_cond_n-1];
+        if(t&2){pp_fail("duplicate #else");return p;}
+        int outer=pp_cond_n<2?1:(pp_cond[pp_cond_n-2]&1);
+        int emit=outer&&!(t&4);
+        pp_cond[pp_cond_n-1]=(u8)((t&~1u)|(emit?1:0)|2|(emit?4:0));
+        return p+4;
+    }
+    if(!strncmp(p,"endif",5)&&!letter((u8)p[5])) {
+        if(!pp_cond_n){pp_fail("#endif without #ifdef");return p;}
+        pp_cond_n--;
+        return p+5;
+    }
+    if(!strncmp(p,"undef",5)&&pp_space((u8)p[5])) {
+        p+=5;while(pp_space((u8)*p))p++;
+        const char *name=p;int len=0;
+        while(letter((u8)*p)||digit((u8)*p)){p++;len++;}
+        if(pp_emitting()&&len){
+            int m=pp_find(name,len);
+            if(m>=0){pp_macros[m].name[0]=0;pp_macros[m].active=0;pp_count--;}
+        }
+        return p;
+    }
     if(strncmp(p,"include",7) || (p[7] && !pp_space((u8)p[7]) && p[7]!='"' && p[7]!='<'))return pp_define(original);
     p+=7;while(pp_space((u8)*p))p++;
     const char *end=p;while(*end && *end!='\n')end++;
@@ -170,7 +217,24 @@ static void pp_source(const char *source,int depth) {
         }
         if(*p=='#') {
             if(!bol) {pp_fail("directive must start a line");break;}
+            const char *d=p+1;while(pp_space((u8)*d))d++;
+            if(!pp_emitting()&&!pp_is_cond(d)) {
+                /* skipped branch: drop the line, keep row numbering */
+                while(*p&&*p!='\n')p++;
+                continue;
+            }
             p=pp_directive(p+1,depth);continue;
+        }
+        if(!pp_emitting()) {
+            if(p[0]=='/'&&p[1]=='*') {          /* keep rows inside comments */
+                p+=2;
+                while(*p&&!(p[0]=='*'&&p[1]=='/')){if(*p=='\n')pp_emit('\n');p++;}
+                if(!*p){pp_fail("unterminated comment");break;}
+                p+=2;continue;
+            }
+            if(p[0]=='/'&&p[1]=='/'){while(*p&&*p!='\n')p++;continue;}
+            if(*p=='\n'){pp_emit('\n');p++;bol=1;continue;}
+            p++;continue;
         }
         bol=0;
         const char *start=p++;
@@ -189,5 +253,6 @@ static void pp_source(const char *source,int depth) {
 }
 static const char *preprocess(const char *source) {
     pp_count=pp_used=pp_work=0;pp_line=1;pp_included=pp_including=0;
+    pp_cond_n=0;
     pp_source(source,0);pp_output[pp_used]=0;return pp_output;
 }
