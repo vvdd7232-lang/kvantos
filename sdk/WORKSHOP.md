@@ -109,10 +109,15 @@ helper functions and recursion, blocks, `if/else`, `while`, `for`, `return`,
 `&& ||`, assignment and `+= -= *= /= %=`, prefix/postfix increments, address-of,
 dereference, pointer indexing/arithmetic, strings/characters, comments and
 basic escapes, fixed one-dimensional array declarations and `sizeof`. `const` is accepted but its write restrictions are not checked.
+`switch`/`case`/`default` (with `break`, fallthrough and nested switches),
+`do/while` (including `continue` to the condition), the ternary `?:`,
+casts `(int)`, `(char)`, `(char*)`, `enum` constants, and conditional
+compilation (`#ifdef`/`#ifndef`/`#else`/`#endif`, object-like `#define`,
+`#undef`, builtin `#include`).
 
-Not supported: full preprocessor, headers, unions/enums,
-`static/extern`, unsigned/long types, floating point, variable-length/multidimensional arrays,
-casts, `switch`, `do/while`, ternary/comma operators, function pointers,
+Not supported: function-like macros, `#if`/`#elif`, real headers, `union`,
+`static/extern`, unsigned/long types, floating point,
+variable-length/multidimensional arrays, comma operator, function pointers,
 external libraries, object files or full C type checking. Use `0` rather than
 a `NULL` macro. Existing SDK examples with `sys->...` still require the
 external GCC SDK; they do not compile unchanged in the workshop.

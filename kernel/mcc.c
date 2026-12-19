@@ -19,7 +19,8 @@ _Static_assert(CODE_MAX<=0x6000 && DATA_MAX<=0x2000 && 0x6000+sizeof(mcc_user_te
 
 enum { ID = 256, NUM, STR, INT, CHAR, VOID, CONST, IF, ELSE, WHILE, FOR,
        RETURN, BREAK, CONTINUE, EQ, NE, LE, GE, SHL, SHR, AND, OR,
-       INC, DEC, ADDSET, SUBSET, MULSET, DIVSET, MODSET, SIZEOF, STRUCT, TYPEDEF, ARROW };
+       INC, DEC, ADDSET, SUBSET, MULSET, DIVSET, MODSET, SIZEOF, STRUCT, TYPEDEF, ARROW,
+       DO, SWITCH, CASE, DEFAULT, ENUM };
 enum { TY_INT, TY_CHAR, TY_VOID }; /* adding 4 adds one pointer indirection */
 enum { GLOBAL, FUNCTION, BUILTIN };
 typedef struct {
@@ -38,6 +39,18 @@ static local_t locals[LOCAL_MAX];
 static fix_t fixes[FIX_MAX];
 static loop_t loops[8];
 static int breaks[256];
+static struct { int nb_start, def_at; } switches[8];
+static int continues[64];                 /* do-loop continues, patched later */
+static int ncont;
+static struct { int at, value; } cases[64];
+static int nswitch, ncase;
+/* enum constants become numbers at parse time */
+static struct { char name[NAME_MAX]; int value; } consts[64];
+static int nconst;
+static int find_const(const char *n) {
+    for (int i=0;i<nconst;i++) if (!strcmp(consts[i].name,n)) return i;
+    return -1;
+}
 static int nc, nd, ns, nl, nf, nb, nloop, local_bytes, depth, return_type,target_isolated;
 static const char *input;
 static int token, line, token_line, tokens, error_line;
@@ -98,7 +111,8 @@ static void next(void) {
         static const struct { const char *name; int id; } keywords[] = {
             {"int",INT}, {"char",CHAR}, {"void",VOID}, {"const",CONST},
             {"if",IF}, {"else",ELSE}, {"while",WHILE}, {"for",FOR},
-            {"return",RETURN}, {"break",BREAK}, {"continue",CONTINUE}, {"sizeof",SIZEOF}, {"struct",STRUCT}, {"typedef",TYPEDEF}
+            {"return",RETURN}, {"break",BREAK}, {"continue",CONTINUE}, {"sizeof",SIZEOF}, {"struct",STRUCT}, {"typedef",TYPEDEF},
+            {"do",DO}, {"switch",SWITCH}, {"case",CASE}, {"default",DEFAULT}, {"enum",ENUM}
         };
         token = ID;
         for (unsigned i = 0; i < sizeof(keywords)/sizeof(keywords[0]); i++)
@@ -281,6 +295,37 @@ static expr_t change(expr_t e, int op, int post) {
     if (post) { wide(is_pointer(e.type)); byte(0x89); byte(0xD0); }
     return e;
 }
+static expr_t postfix(expr_t e) {
+    while (!error_text) {
+        if (accept('[')) {
+            rvalue(&e);
+            if (!is_pointer(e.type)) { fail("index needs a pointer"); break; }
+            byte(0x50);
+            expr_t index = expression(1); rvalue(&index); expect(']');
+            scale(e.type,0);
+            byte(0x59); wide(1); byte(0x01); byte(0xC8);
+            e.type -= 4; e.lvalue = 1;
+        } else if(token=='.' || token==ARROW) {
+            int arrow=token==ARROW;next();
+            if(arrow) {
+                rvalue(&e);
+                if(!is_pointer(e.type)) {fail("arrow needs a struct pointer");break;}
+                e.type-=4;
+            }
+            if(!is_record(e.type) || (!e.lvalue && !arrow)) {fail("member access needs a struct object");break;}
+            int id=e.type>>5, field=-1;
+            if(id>=nrecords || !records[id].complete) {fail("member access on incomplete struct");break;}
+            char name[NAME_MAX];name_copy(name);
+            for(int i=0;i<records[id].count;i++)if(!strcmp(name,members[records[id].first+i].name))field=records[id].first+i;
+            if(field<0) {fail("unknown struct member");break;}
+            if(members[field].offset) {wide(1);byte(0x05);imm((u32)members[field].offset);}
+            e.type=members[field].type;e.array_bytes=members[field].count*type_bytes(e.type);
+            e.lvalue=!e.array_bytes;if(e.array_bytes)e.type+=4;
+        } else if (token == INC || token == DEC) { int op=token; next(); e=change(e,op,1); }
+        else break;
+    }
+    return e;
+}
 static expr_t primary(void) {
     expr_t e = {TY_INT,0,0};
     if (token == NUM) { byte(0xB8); imm(value); next(); }
@@ -290,7 +335,9 @@ static expr_t primary(void) {
     } else if (accept('(')) { e = expression(1); expect(')'); }
     else if (token == ID) {
         char name[NAME_MAX]; name_copy(name);
-        if (accept('(')) {
+        int c=find_const(name);
+        if (c>=0 && !accept('(')) { byte(0xB8); imm((u32)consts[c].value); }
+        else if (accept('(')) {
             int s = find(name), argc = 0;
             if (s < 0 || symbols[s].kind == GLOBAL) { fail("unknown function"); return e; }
             if (token != ')') do {
@@ -357,34 +404,7 @@ static expr_t primary(void) {
             if(e.array_bytes) e.type+=4;
         }
     } else { fail("expected expression"); return e; }
-    while (!error_text) {
-        if (accept('[')) {
-            rvalue(&e);
-            if (!is_pointer(e.type)) { fail("index needs a pointer"); break; }
-            byte(0x50);
-            expr_t index = expression(1); rvalue(&index); expect(']');
-            scale(e.type,0);
-            byte(0x59); wide(1); byte(0x01); byte(0xC8);
-            e.type -= 4; e.lvalue = 1;
-        } else if(token=='.' || token==ARROW) {
-            int arrow=token==ARROW;next();
-            if(arrow) {
-                rvalue(&e);
-                if(!is_pointer(e.type)) {fail("arrow needs a struct pointer");break;}
-                e.type-=4;
-            }
-            if(!is_record(e.type) || (!e.lvalue && !arrow)) {fail("member access needs a struct object");break;}
-            int id=e.type>>5, field=-1;
-            if(id>=nrecords || !records[id].complete) {fail("member access on incomplete struct");break;}
-            char name[NAME_MAX];name_copy(name);
-            for(int i=0;i<records[id].count;i++)if(!strcmp(name,members[records[id].first+i].name))field=records[id].first+i;
-            if(field<0) {fail("unknown struct member");break;}
-            if(members[field].offset) {wide(1);byte(0x05);imm((u32)members[field].offset);}
-            e.type=members[field].type;e.array_bytes=members[field].count*type_bytes(e.type);
-            e.lvalue=!e.array_bytes;if(e.array_bytes)e.type+=4;
-        } else if (token == INC || token == DEC) { int op=token; next(); e=change(e,op,1); }
-        else break;
-    }
+    e=postfix(e);
     return e;
 }
 static expr_t unary(void) {
@@ -420,6 +440,16 @@ static expr_t unary(void) {
             if (op == '~') { byte(0xF7); byte(0xD0); }
             if (op == '!') { test(); byte(0x0F); byte(0x94); byte(0xC0); byte(0x0F); byte(0xB6); byte(0xC0); e.type=TY_INT; }
         }
+    } else if (accept('(')) {
+        if (is_type()) {
+            int t=parse_type(); t=pointer_type(t);
+            expect(')');
+            e=unary();
+            rvalue(&e);
+            if (t==TY_CHAR) { byte(0x0F); byte(0xBE); byte(0xC0); }
+            /* int/pointer/void widen in place: only char narrows */
+            e.type=t; e.lvalue=0; e.array_bytes=0;
+        } else { e=expression(1); expect(')'); e=postfix(e); }
     } else e=primary();
     depth--; return e;
 }
@@ -493,6 +523,20 @@ static expr_t expression(int minimum) {
             left.lvalue=0;
         }
     }
+    if (!error_text && minimum<=1 && token=='?') {
+        next();
+        rvalue(&left); test();
+        int no=jump(0x84);
+        expr_t yes=expression(1); rvalue(&yes);
+        expect(':');
+        int end=jump(0);
+        patch(no,nc);
+        expr_t alt=expression(1); rvalue(&alt);
+        patch(end,nc);
+        if (is_pointer(yes.type) && yes.type==alt.type) left=yes;
+        else left=(expr_t){TY_INT,0,0};
+        left.lvalue=0;
+    }
     depth--; return left;
 }
 static void discard_expression(void) { expr_t e=expression(1);rvalue(&e); }
@@ -547,6 +591,47 @@ static void statement(void) {
         if(token!=')')discard_expression();
         expect(')');jump_to(cond);patch(body,nc);
         loop_body(again,exit);nl=scope;
+    } else if(accept(DO)) {
+        if (nloop>=8) {fail("loop nesting limit (8)");return;}
+        int body=nc, cont_start=ncont;
+        loops[nloop++]=(loop_t){-1,nb};     /* again = condition, set below */
+        statement();
+        expect(WHILE); expect('(');
+        loops[nloop-1].again=nc;            /* continue jumps to the test */
+        while(ncont>cont_start) patch(continues[--ncont],nc);
+        discard_expression();
+        expect(')');
+        expect(';');
+        test(); int exit=jump(0x84);
+        jump_to(body);
+        patch(exit,nc);
+        int start=loops[--nloop].first_break;
+        while(nb>start) patch(breaks[--nb],nc);
+    } else if(accept(SWITCH)) {
+        if (nswitch>=8) {fail("switch nesting limit (8)");return;}
+        expect('('); expr_t sel=expression(1); rvalue(&sel); expect(')');
+        byte(0x50);                         /* push the selector            */
+        int skip=jump(0);                   /* -> dispatch, built below     */
+        int case_start=ncase, nb_start=nb;
+        switches[nswitch].nb_start=nb_start;
+        switches[nswitch].def_at=-1;
+        nswitch++;
+        statement();                        /* the { ... } body, case labels inside */
+        int tail=jump(0);                   /* falling off the body -> end */
+        patch(skip,nc);                     /* dispatch starts here        */
+        for (int i=case_start; i<ncase && !error_text; i++) {
+            /* cmp dword [esp/rsp], imm32 ; je case */
+            byte(0x81); byte(0x7C); byte(0x24); byte(0x00); imm((u32)cases[i].value);
+            int j=jump(0x84); patch(j,cases[i].at);
+        }
+        int dflt=switches[nswitch-1].def_at;
+        if (dflt>=0) { int j=jump(0); patch(j,dflt); }   /* default      */
+        patch(tail,nc);                     /* end of the switch           */
+        int end=nc;
+        wide(1); byte(0x81); byte(0xC4); imm((u32)MCC_WORD);   /* drop selector */
+        nswitch--;
+        while(nb>switches[nswitch].nb_start) patch(breaks[--nb],end);
+        ncase=case_start;
     } else if(accept(RETURN)) {
         if(token!=';') {
             expr_t result=expression(1);rvalue(&result);
@@ -557,11 +642,39 @@ static void statement(void) {
         }
         if(return_type==TY_CHAR){byte(0x0F);byte(0xBE);byte(0xC0);}
         expect(';');byte(0xC9);byte(0xC3);
+    } else if(token==CASE || token==DEFAULT) {
+        int is_default=token==DEFAULT;
+        next();
+        if (is_default) {
+            if (!nswitch) fail("default outside switch");
+            else if (switches[nswitch-1].def_at>=0) fail("duplicate default");
+            else switches[nswitch-1].def_at=nc;
+        } else {
+            int v=0;
+            if (token==NUM) { v=(int)value; next(); }
+            else if (accept('-')) { if(token!=NUM)fail("case needs a constant");else{v=-(int)value;next();} }
+            else fail("case needs a constant");
+            if (!nswitch) fail("case outside switch");
+            else if (ncase>=64) fail("too many cases");
+            else { cases[ncase].at=nc; cases[ncase].value=v; ncase++; }
+        }
+        if (!accept(':')) fail("expected ':' after case");
+        depth--; return;
     } else if(token==BREAK || token==CONTINUE) {
         int op=token;next();expect(';');
-        if(!nloop)fail("break/continue outside loop");
-        else if(op==CONTINUE)jump_to(loops[nloop-1].again);
-        else if(nb>=256)fail("too many breaks");else breaks[nb++]=jump(0);
+        if(op==CONTINUE) {
+            if(!nloop)fail("continue outside loop");
+            else if(loops[nloop-1].again<0) {
+                /* do-loop: the condition address is not known yet */
+                if(ncont>=64)fail("too many continues");
+                else continues[ncont++]=jump(0);
+            }
+            else jump_to(loops[nloop-1].again);
+        } else {
+            if(!nloop && !nswitch)fail("break outside loop");
+            else if(nb>=256)fail("too many breaks");
+            else breaks[nb++]=jump(0);
+        }
     } else if(!accept(';')) {discard_expression();expect(';');}
     depth--;
 }
@@ -598,6 +711,28 @@ static void translation_unit(int pass) {
                 type_alias(name,t);
             }while(!error_text && accept(','));
             expect(';');continue;
+        }
+        if(accept(ENUM)) {
+            if(token==ID) next();            /* optional tag: not retained */
+            expect('{');
+            int v=0;
+            do {
+                if(token!=ID){fail("expected enumerator name");break;}
+                char nm[NAME_MAX]; name_copy(nm);
+                if(accept('=')) {
+                    if(token!=NUM){fail("enum value must be a number");break;}
+                    v=(int)value; next();
+                }
+                if(pass==1) {
+                    if(find_const(nm)>=0){fail("duplicate enumerator");break;}
+                    if(nconst>=64){fail("too many enum constants");break;}
+                    memcpy(consts[nconst].name,nm,NAME_MAX);
+                    consts[nconst].value=v; nconst++;
+                }
+                v++;
+            } while(!error_text && accept(','));
+            expect('}'); expect(';');
+            continue;
         }
         int base=parse_type();
         if(accept(';')) {if(!is_record(base))fail("expected declarator");continue;}
@@ -685,6 +820,7 @@ int mcc_compile_target(const char *source,const char *title,u8 *output,u32 capac
     if(length>MCC_SOURCE_MAX){fail("source limit (16000 bytes)");return -1;}
     source=preprocess(source);if(error_text)return -1;
     nrecords=nmembers=naliases=record_depth=in_function=0;
+    nconst=0; ncont=0;
     reserve_data(MCC_TARGET64 ? 72 : 40); /* saved API + architecture-native descriptor */
     int title_len=0;while(title && title[title_len] && title_len<31)title_len++;
     int title_at=reserve_data(title_len+1);
