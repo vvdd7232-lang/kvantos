@@ -966,6 +966,7 @@ static u8 paint_grid[PAINT_H][PAINT_W];
 static u8 paint_color = 5;   /* black by default */
 
 static void app_paint(window_t *v, i32 cx, i32 cy, i32 cw) {
+    (void)v; (void)cw;
     static const u8 pal[6][3] = {
         {250,250,252},{226,78,78},{72,200,120},{64,156,255},{240,190,70},{30,32,40}
     };

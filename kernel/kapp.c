@@ -596,7 +596,7 @@ int kapp_load(const char *filename) {
     app_tick_started = 0;
 
     /* Call the entry point under the safety net */
-    kapp_entry_t entry = (kapp_entry_t)hdr.entry;
+    kapp_entry_t entry = (kapp_entry_t)(unsigned long)hdr.entry;
     kv_app_t *result = NULL;
     int grc;
     GUARD_SET(&guard_buf, grc);

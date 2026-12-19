@@ -111,7 +111,7 @@ isolation limit we deliberately do not move). Applications using `kvui`
 (buttons, edits, lists, modal and file dialogs) and `kvcrt` (strings,
 files, timers) build with the regular GCC through `sdk/Makefile`: see
 `include/kvui.h`, `include/kvcrt.h` and the kvui/kvcrt sections of
-[APPS](APPS.md); a complete sample is `sdk/apps/kvuidemo.c`. Inside the
+[APPS](../APPS.md); a complete sample is `sdk/apps/kvuidemo.c`. Inside the
 workshop, draw a GUI with the built-in `fill`/`rect`/`text` plus a
 `click` handler, as in the F1 help example.
 
